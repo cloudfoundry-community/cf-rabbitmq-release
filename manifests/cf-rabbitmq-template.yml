@@ -47,6 +47,14 @@ instance_groups:
             password: ((rabbitmq-broker-password))
         cookie: ((rabbitmq-cookie))
         cluster_partition_handling: ((cluster-partition-handling-strategy))
+  - name: smoke-tests
+    release: cf-rabbitmq
+    properties:
+      smoke-tests:
+        operator_username: ((rabbitmq-management-username))
+        operator_password: ((rabbitmq-management-password))
+  - name: bpm
+    release: bpm
   vm_type: n1-highmem-4
   stemcell: jammy
   persistent_disk_type: 100GB
@@ -87,6 +95,32 @@ instance_groups:
   azs:
   - z1
   - z2
+
+- name: acceptance-tests
+  instances: 1
+  lifecycle: errand
+  jobs:
+  - name: acceptance-tests
+    release: cf-rabbitmq
+    consumes:
+      rabbitmq-server:
+        from: rabbitmq-server
+      rabbitmq-haproxy:
+        from: rabbitmq-haproxy
+    properties:
+      acceptance-tests:
+        operator_username: ((rabbitmq-management-username))
+        operator_password: ((rabbitmq-management-password))
+        enabled_plugins:
+        - rabbitmq_management
+        - rabbitmq_mqtt
+        - rabbitmq_stomp
+  vm_type: n1-standard-1
+  stemcell: jammy
+  networks:
+  - name: default
+  azs:
+  - z1
 
 update:
   canaries: 1
