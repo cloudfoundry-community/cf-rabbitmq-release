@@ -31,8 +31,10 @@ log.connection.level = info
 <%= disk_free_limit_config %>
 <% end -%>
 
+<% if p('rabbitmq-server.version').start_with?('3') -%>
 cluster_partition_handling = <%= p("rabbitmq-server.cluster_partition_handling") %>
-mqtt.subscription_ttl = 1800000
+<% end -%>
+mqtt.max_session_expiry_interval_seconds = 1800
 
 <% if_p("rabbitmq-server.cluster_name") do |cluster_name| -%>
 <% if cluster_name != "" -%>
@@ -41,6 +43,7 @@ cluster_name = <%= cluster_name %>
 <% end -%>
 
 default_vhost = <%= p('rabbitmq-server.default_vhost') %>
+default_queue_type = <%= p('rabbitmq-server.default_queue_type') %>
 
 <% if_p('rabbitmq-server.load_definitions') do -%>
 load_definitions = /var/vcap/jobs/rabbitmq-server/etc/definitions.json

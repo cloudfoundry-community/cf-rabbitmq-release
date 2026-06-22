@@ -29,11 +29,49 @@ RSpec.describe 'Configuration', template: true do
     }
     it 'renders cluster default configuration' do
       expect(rendered_template).to include('log.connection.level = info')
-      expect(rendered_template).to include('cluster_partition_handling = pause_minority')
-      expect(rendered_template).to include('mqtt.subscription_ttl = 1800000')
       expect(rendered_template).to include('disk_free_limit.relative = 0.4')
       expect(rendered_template).to include('cluster_formation.classic_config.nodes.1 = rabbit@e086aa137fa19f67d27b39d0eca18610')
       expect(rendered_template).to include('cluster_formation.classic_config.nodes.2 = rabbit@5b8656aafcb40bb58caf1d17ef8506a9')
+    end
+
+    it 'uses mqtt.max_session_expiry_interval_seconds instead of deprecated mqtt.subscription_ttl' do
+      expect(rendered_template).to include('mqtt.max_session_expiry_interval_seconds = 1800')
+      expect(rendered_template).not_to include('mqtt.subscription_ttl')
+    end
+
+    it 'emits default_queue_type from the property default' do
+      expect(rendered_template).to include('default_queue_type = quorum')
+    end
+
+    context 'when version is 4.2 (default)' do
+      it 'does not emit cluster_partition_handling for 4.x' do
+        expect(rendered_template).not_to include('cluster_partition_handling')
+      end
+    end
+  end
+
+  context 'when version is 3.13' do
+    let(:manifest_properties) { {
+        'rabbitmq-server' => {
+          'version' => '3.13'
+        }
+      }
+    }
+    it 'emits cluster_partition_handling for 3.x' do
+      expect(rendered_template).to include('cluster_partition_handling = pause_minority')
+    end
+  end
+
+  context 'when a partition strategy is provided on version 3.13' do
+    let(:manifest_properties) { {
+        'rabbitmq-server' => {
+          'version' => '3.13',
+          'cluster_partition_handling': 'autoheal'
+        }
+      }
+    }
+    it 'renders the specified partition strategy' do
+      expect(rendered_template).to include('cluster_partition_handling = autoheal')
     end
   end
 
@@ -42,10 +80,10 @@ RSpec.describe 'Configuration', template: true do
 				'rabbitmq-server' => {
           'cluster_partition_handling': 'autoheal'
         }
-      } 
+      }
     }
-    it 'renders cluster default configuration' do
-      expect(rendered_template).to include('cluster_partition_handling = autoheal')
+    it 'does not emit cluster_partition_handling for 4.x even when property is set' do
+      expect(rendered_template).not_to include('cluster_partition_handling')
     end
   end
 
