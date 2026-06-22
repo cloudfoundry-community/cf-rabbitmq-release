@@ -1,0 +1,6 @@
+---
+name: erlang-27
+metadata:
+  version: 27.3.4.13
+files:
+- erlang-27/otp_src_oss_27.3.4.13.tgz

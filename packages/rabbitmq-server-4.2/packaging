@@ -2,15 +2,16 @@
 
 set -e
 
-RMQ_VERSION="3.12.15"
-RMQ_VERSION_SEMVER="3.12.15"
-RABBITMQ_SERVER_PATH="rabbitmq-server-3.12"
+RMQ_VERSION="4.2.6"
+RMQ_VERSION_SEMVER="4.2.6"
+RABBITMQ_SERVER_PATH="rabbitmq-server-4.2"
 
 echo "$RMQ_VERSION_SEMVER" > "$BOSH_INSTALL_TARGET/rmq_version"
 
 tar xf "${RABBITMQ_SERVER_PATH}/rabbitmq-server-generic-unix-$RMQ_VERSION.tar.xz"
 
-cp -a "rabbitmq_server-$RMQ_VERSION"/* "$BOSH_INSTALL_TARGET"
+# RabbitMQ 3.13+ / 4.x extracts to "rabbitmq_<ver>" (was "rabbitmq_server-<ver>" pre-3.13)
+cp -a "rabbitmq_$RMQ_VERSION"/* "$BOSH_INSTALL_TARGET"
 
 mv "$BOSH_INSTALL_TARGET/sbin" "$BOSH_INSTALL_TARGET/privbin"
 

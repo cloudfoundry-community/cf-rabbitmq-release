@@ -1,8 +1,8 @@
 module rabbitmq-upgrade-preparation
 
-go 1.22
+go 1.26
 
-toolchain go1.22.0
+toolchain go1.26.4
 
 require (
 	github.com/cenkalti/backoff v2.2.1+incompatible

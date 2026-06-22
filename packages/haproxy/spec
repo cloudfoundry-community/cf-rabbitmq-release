@@ -1,7 +1,7 @@
 ---
 name: haproxy
 metadata:
-  version: 2.6.18
+  version: 3.4.0
 files:
-- haproxy/haproxy-2.6.18.tar.gz
+- haproxy/haproxy-3.4.0.tar.gz
 dependencies: []

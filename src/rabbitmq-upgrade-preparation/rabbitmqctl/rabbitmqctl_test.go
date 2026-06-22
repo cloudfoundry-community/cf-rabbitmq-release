@@ -69,7 +69,7 @@ var _ = Describe("Rabbitmqctl", func() {
 		callStopOnNode := func(tmpFile, node string) {
 			contents, err := ioutil.ReadFile(tmpFile)
 
-			fmt.Printf(string(contents))
+			fmt.Print(string(contents))
 			Expect(err).NotTo(HaveOccurred())
 			Expect(strings.Count(string(contents), fmt.Sprintf("shutdown -n %s --no-wait\n", node))).To(Equal(1))
 		}

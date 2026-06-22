@@ -4,8 +4,8 @@ export HOME=${BOSH_INSTALL_DIR}
 
 cpus="$(grep -c ^processor /proc/cpuinfo)"
 
-VERSION="25.3.2.13"
-MAJOR_VERSION="25"
+VERSION="27.3.4.13"
+MAJOR_VERSION="27"
 echo "$MAJOR_VERSION" > "$BOSH_INSTALL_TARGET/erlang_version"
 
 if grep -Fxq jammy /etc/lsb-release; then
@@ -14,7 +14,7 @@ else
 	jit_flags=""
 fi
 
-tar xzf erlang-25/otp_src_oss_${VERSION}.tgz
+tar xzf erlang-27/otp_src_oss_${VERSION}.tgz
 cd otp_src_oss_${VERSION}
 ./configure \
 	--disable-hipe \
