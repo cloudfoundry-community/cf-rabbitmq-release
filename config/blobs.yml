@@ -1,36 +1,28 @@
----
-# this comment prevents git conflicts
 basht/basht_0.1.0_Linux_x86_64.tgz:
   size: 757703
   object_id: bbc2200b-670b-4562-72db-27ce98bc3161
   sha: 5dee8d242fc333672e14d9e1d70162b77eab5924
-# this comment prevents git conflicts
-erlang-25/otp_src_oss_25.3.2.13.tgz:
-  size: 61371651
-  object_id: eb08689f-e005-4f79-4f12-df23a136c5b5
-  sha: sha256:ee69fe70fccd277f28f628c1c368bf65325f4900c5dd39185e426218bcb1c1d5
-# this comment prevents git conflicts
-erlang-26/otp_src_oss_26.2.5.2.tgz:
-  size: 63017713
-  object_id: 9934d156-bb7d-4060-7746-8c0f24d0f052
-  sha: sha256:96d80cff18ed0d63e5f787ffd70498244d7a16988f0797bec323246ca670d3f6
-# this comment prevents git conflicts
-golang/go1.23.0.linux-amd64.tar.gz:
-  size: 73590011
-  object_id: 84d574d6-d4a7-4097-790d-263dcb73c205
-  sha: sha256:905a297f19ead44780548933e0ff1a1b86e8327bb459e92f9c0012569f76f5e3
-# this comment prevents git conflicts
-haproxy/haproxy-2.6.18.tar.gz:
-  size: 4103766
-  object_id: bef8a52d-c998-42f7-52f1-448b61c7dc8c
-  sha: sha256:1b36d3c618360eff7cdc2b70dd53affdf9c939d0fdf8602ac2d77018535f709a
-# this comment prevents git conflicts
-rabbitmq-server-3.11/rabbitmq-server-generic-unix-3.11.28.tar.xz:
-  size: 15594916
-  object_id: 519ebb39-4f9d-46cf-7d49-7057987bd959
-  sha: sha256:7b19ae061454ca1f8aeac0412673f718cb7a9b3a060b495dad0ec6345c3b8f30
-# this comment prevents git conflicts
-rabbitmq-server-3.12/rabbitmq-server-generic-unix-3.12.15.tar.xz:
-  size: 15675056
-  object_id: 2385caac-bdd5-4600-71a5-a64a4be138e6
-  sha: sha256:4af7d7bff2815f8c54d181a8a5321c854ce765c4f4e677b20904f4586131c032
+erlang-26/otp_src_oss_26.2.5.21.tgz:
+  size: 105469956
+  object_id: ba25e516-453a-4cd3-55b0-7c207c6a86f1
+  sha: sha256:17d223c2b3ff0db07b18609ba9d4ba44f965ea61e3410eb205e743c161f29ef0
+erlang-27/otp_src_oss_27.3.4.13.tgz:
+  size: 100785209
+  object_id: b0079bdd-ad9d-44fd-5465-182e63d71a53
+  sha: sha256:1826cb5eee18dad7d211e6822d9eda37b8281b6f914f749065ef968db9209643
+golang/go1.26.4.linux-amd64.tar.gz:
+  size: 66861266
+  object_id: 89984b3c-17cc-419f-6fce-9a235e1d8a90
+  sha: sha256:1153d3d50e0ac764b447adfe05c2bcf08e889d42a02e0fe0259bd47f6733ad7f
+haproxy/haproxy-3.4.0.tar.gz:
+  size: 5470166
+  object_id: fe0ef33b-a976-4fb1-73ad-9058cbf5e1a7
+  sha: sha256:9298f565c2a9ba8a4e7f89c54be2c5d3fd960b5b304eb5515e15d29d2c15d4f7
+rabbitmq-server-3.13/rabbitmq-server-generic-unix-3.13.7.tar.xz:
+  size: 16597400
+  object_id: ab9c3447-a10c-4637-6393-86dd52ddc3cb
+  sha: sha256:45e5423c43f15c9d2b6ee5947f8e4f256fcfa0c1e7743e60c473cd006954e1fa
+rabbitmq-server-4.2/rabbitmq-server-generic-unix-4.2.6.tar.xz:
+  size: 23449920
+  object_id: 49ee5b1e-80ba-4bd3-58de-a079ef1ef288
+  sha: sha256:5b166693b6825d71ea7a96d31f5347b99c7164fbd23beafc183d556aa0cba395

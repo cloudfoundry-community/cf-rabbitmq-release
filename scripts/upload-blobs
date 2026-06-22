@@ -1,0 +1,47 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""Upload recorded blobs to the final blobstore via `bosh upload-blobs`.
+
+Requires config/private.yml with blobstore credentials (see
+config/private.yml.example) matching the bucket in config/final.yml.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def main() -> int:
+    if shutil.which("bosh") is None:
+        print("error: bosh CLI not found on PATH", file=sys.stderr)
+        return 1
+
+    private = REPO_ROOT / "config" / "private.yml"
+    if not private.exists():
+        print("error: config/private.yml not found.", file=sys.stderr)
+        print(
+            "Copy config/private.yml.example and fill in blobstore credentials "
+            "matching the bucket in config/final.yml.",
+            file=sys.stderr,
+        )
+        return 1
+
+    print(">> bosh upload-blobs", flush=True)
+    result = subprocess.run(  # noqa: S603
+        ["bosh", "upload-blobs"],
+        cwd=REPO_ROOT,
+        check=False,
+    )
+    return result.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

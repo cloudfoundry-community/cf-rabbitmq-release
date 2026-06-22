@@ -1,0 +1,154 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""Fetch upstream source blobs and record them with `bosh add-blob`.
+
+Versions tracked here MUST match the package specs under packages/*/spec.
+
+Erlang blobs use the legacy "otp_src_oss_<ver>" convention: the tarball's
+top-level directory is renamed from upstream "otp_src_<ver>" to
+"otp_src_oss_<ver>" so the packaging scripts (`cd otp_src_oss_${VERSION}`)
+keep working. This script repacks the upstream tarball to preserve that.
+
+After it finishes, run `make upload-blobs` (or `bosh upload-blobs`) with
+blobstore credentials in config/private.yml, then commit config/blobs.yml.
+
+Usage:
+  scripts/download-blobs                # fetch + add-blob everything
+  scripts/download-blobs erlang golang  # only the named groups
+  groups: erlang golang haproxy rabbitmq all
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import urllib.request
+from pathlib import Path
+
+ERLANG_26 = "26.2.5.21"
+ERLANG_27 = "27.3.4.13"
+GO_VERSION = "1.26.4"
+HAPROXY_VERSION = "3.4.0"
+RMQ_313 = "3.13.7"
+RMQ_42 = "4.2.6"
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+
+def log(msg: str) -> None:
+    print(f">> {msg}", flush=True)
+
+
+def fetch(url: str, dest: Path) -> Path:
+    log(f"fetching {url}")
+    req = urllib.request.Request(url, headers={"User-Agent": "download-blobs"})
+    with urllib.request.urlopen(req) as resp, dest.open("wb") as out:  # noqa: S310
+        shutil.copyfileobj(resp, out, length=1024 * 1024)
+    return dest
+
+
+def add_blob(path: Path, blob_path: str) -> None:
+    log(f"bosh add-blob {blob_path}")
+    subprocess.run(  # noqa: S603
+        ["bosh", "add-blob", str(path), blob_path],
+        cwd=REPO_ROOT,
+        check=True,
+    )
+
+
+def repack_erlang(workdir: Path, ver: str) -> None:
+    pkg = f"erlang-{ver.split('.')[0]}"
+    src = fetch(
+        f"https://github.com/erlang/otp/releases/download/OTP-{ver}/otp_src_{ver}.tar.gz",
+        workdir / f"otp_src_{ver}.tar.gz",
+    )
+    with tarfile.open(src) as tar:
+        tar.extractall(workdir, filter="data")
+    (workdir / f"otp_src_{ver}").rename(workdir / f"otp_src_oss_{ver}")
+    repacked = workdir / f"otp_src_oss_{ver}.tgz"
+    with tarfile.open(repacked, "w:gz") as tar:
+        tar.add(workdir / f"otp_src_oss_{ver}", arcname=f"otp_src_oss_{ver}")
+    add_blob(repacked, f"{pkg}/otp_src_oss_{ver}.tgz")
+
+
+def do_erlang(workdir: Path) -> None:
+    repack_erlang(workdir, ERLANG_26)
+    repack_erlang(workdir, ERLANG_27)
+
+
+def do_golang(workdir: Path) -> None:
+    f = fetch(
+        f"https://dl.google.com/go/go{GO_VERSION}.linux-amd64.tar.gz",
+        workdir / f"go{GO_VERSION}.linux-amd64.tar.gz",
+    )
+    add_blob(f, f"golang/go{GO_VERSION}.linux-amd64.tar.gz")
+
+
+def do_haproxy(workdir: Path) -> None:
+    branch = HAPROXY_VERSION.rsplit(".", 1)[0]
+    f = fetch(
+        f"https://www.haproxy.org/download/{branch}/src/haproxy-{HAPROXY_VERSION}.tar.gz",
+        workdir / f"haproxy-{HAPROXY_VERSION}.tar.gz",
+    )
+    add_blob(f, f"haproxy/haproxy-{HAPROXY_VERSION}.tar.gz")
+
+
+def do_rabbitmq(workdir: Path) -> None:
+    for pkg, ver in (("rabbitmq-server-3.13", RMQ_313), ("rabbitmq-server-4.2", RMQ_42)):
+        name = f"rabbitmq-server-generic-unix-{ver}.tar.xz"
+        f = fetch(
+            f"https://github.com/rabbitmq/rabbitmq-server/releases/download/v{ver}/{name}",
+            workdir / name,
+        )
+        add_blob(f, f"{pkg}/{name}")
+
+
+GROUPS = {
+    "erlang": do_erlang,
+    "golang": do_golang,
+    "haproxy": do_haproxy,
+    "rabbitmq": do_rabbitmq,
+}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "groups",
+        nargs="*",
+        default=["all"],
+        help="groups to fetch: erlang golang haproxy rabbitmq all (default: all)",
+    )
+    args = parser.parse_args()
+
+    if shutil.which("bosh") is None:
+        print("error: bosh CLI not found on PATH", file=sys.stderr)
+        return 1
+
+    selected = list(GROUPS) if "all" in args.groups else args.groups
+    unknown = [g for g in selected if g not in GROUPS]
+    if unknown:
+        print(f"error: unknown group(s): {', '.join(unknown)}", file=sys.stderr)
+        print(f"valid groups: {', '.join(GROUPS)}, all", file=sys.stderr)
+        return 1
+
+    with tempfile.TemporaryDirectory(prefix="rmq-blobs-") as tmp:
+        workdir = Path(tmp)
+        for g in selected:
+            GROUPS[g](workdir)
+
+    print()
+    log("blobs recorded in config/blobs.yml")
+    print("Next: make upload-blobs   (uploads to the blobstore in config/final.yml)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,64 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.11"
+# dependencies = []
+# ///
+"""Create a development BOSH release and emit a .tgz tarball.
+
+Wraps `bosh create-release --force` and always produces a tarball under
+dev_releases/. Pass a version via the VERSION env var (set by the Makefile)
+or --version; otherwise bosh auto-increments the dev version.
+
+Usage:
+  scripts/dev-release                 # auto-versioned dev release
+  scripts/dev-release --version 4.2.0 # explicit version
+  VERSION=4.2.0 scripts/dev-release   # explicit version via env
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+RELEASE_NAME = "cf-rabbitmq"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--version",
+        default=os.environ.get("VERSION", ""),
+        help="release version (default: $VERSION, else bosh auto-increments)",
+    )
+    args = parser.parse_args()
+
+    if shutil.which("bosh") is None:
+        print("error: bosh CLI not found on PATH", file=sys.stderr)
+        return 1
+
+    out_dir = REPO_ROOT / "dev_releases"
+    out_dir.mkdir(exist_ok=True)
+    suffix = args.version if args.version else "dev"
+    tarball = out_dir / f"{RELEASE_NAME}-{suffix}.tgz"
+
+    cmd = ["bosh", "create-release", "--force", f"--tarball={tarball}"]
+    if args.version:
+        cmd += ["--version", args.version]
+
+    print(f">> {' '.join(cmd)}", flush=True)
+    result = subprocess.run(cmd, cwd=REPO_ROOT, check=False)  # noqa: S603
+    if result.returncode != 0:
+        return result.returncode
+
+    print()
+    print(f">> tarball: {tarball}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
