@@ -1,0 +1,274 @@
+#!/bin/bash
+# smoke-tests: colocated fail-on-deploy checks S1-S5.
+# Exit code = number of failed checks (0 = all pass).
+
+set -uo pipefail
+
+# ---------------------------------------------------------------------------
+# Resolve configuration from link then properties
+# ---------------------------------------------------------------------------
+<%
+  # Prefer link-provided operator creds; fall back to explicit properties.
+  link_username = ""
+  link_password = ""
+  begin
+    link_username = link('rabbitmq-server').p('rabbitmq-server.administrators.management.username')
+    link_password = link('rabbitmq-server').p('rabbitmq-server.administrators.management.password')
+  rescue
+  end
+
+  op_user    = p('smoke-tests.operator_username', link_username)
+  op_pass    = p('smoke-tests.operator_password', link_password)
+  tls        = p('smoke-tests.tls.enabled')
+  mgmt_port  = p('smoke-tests.rabbitmq_mgmt_port')
+  amqp_port  = p('smoke-tests.rabbitmq_amqp_port')
+  # TLS AMQP listener is always on 5671 per R4 port inventory.
+  amqp_check_port = tls ? 5671 : amqp_port
+  mgmt_scheme = tls ? "https" : "http"
+  cacert_content = ""
+  begin
+    cacert_content = p('smoke-tests.tls.cacert')
+  rescue
+  end
+%>
+
+OPERATOR_USER="<%= op_user %>"
+OPERATOR_PASS="<%= op_pass %>"
+MGMT_PORT="<%= mgmt_port %>"
+AMQP_CHECK_PORT="<%= amqp_check_port %>"
+MGMT_SCHEME="<%= mgmt_scheme %>"
+TLS_ENABLED="<%= tls %>"
+<% if tls && cacert_content != "" %>
+CACERT_FILE="/var/vcap/jobs/smoke-tests/etc/cacert.pem"
+<% else %>
+CACERT_FILE=""
+<% end %>
+
+# Always test the colocated node.
+RMQ_HOST="127.0.0.1"
+
+RMQ_DIAGNOSTICS="/var/vcap/packages/rabbitmq-server/privbin/rabbitmq-diagnostics"
+
+# ---------------------------------------------------------------------------
+# Check runner
+# ---------------------------------------------------------------------------
+FAILURES=0
+TOTAL=0
+
+run_check() {
+  local name="$1"
+  shift
+  TOTAL=$((TOTAL + 1))
+  local output
+  if output=$("$@" 2>&1); then
+    echo "[PASS] ${name}"
+  else
+    echo "[FAIL] ${name}: ${output}"
+    FAILURES=$((FAILURES + 1))
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Curl helper: builds curl flags common to all mgmt API calls.
+# Usage: mgmt_curl <extra curl args...>
+# ---------------------------------------------------------------------------
+mgmt_curl() {
+  local curl_args=(-fsS -u "${OPERATOR_USER}:${OPERATOR_PASS}")
+  if [[ "${TLS_ENABLED}" == "true" && -n "${CACERT_FILE}" ]]; then
+    curl_args+=(--cacert "${CACERT_FILE}")
+  fi
+  curl "${curl_args[@]}" "$@"
+}
+
+# ---------------------------------------------------------------------------
+# S1: Node health — rabbitmq-diagnostics check_running
+# ---------------------------------------------------------------------------
+s1_node_health() {
+  "${RMQ_DIAGNOSTICS}" -q check_running
+}
+
+# ---------------------------------------------------------------------------
+# S2: AMQP listener presence — diagnostics listeners output includes expected port
+# ---------------------------------------------------------------------------
+s2_listeners() {
+  local listeners
+  listeners=$("${RMQ_DIAGNOSTICS}" listeners 2>&1)
+  local rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    echo "${listeners}"
+    return ${rc}
+  fi
+  # Output contains lines like "Interface: [::], port: 5672, ..."
+  if echo "${listeners}" | grep -qF "port: ${AMQP_CHECK_PORT}"; then
+    return 0
+  else
+    echo "port ${AMQP_CHECK_PORT} not found in listeners output: ${listeners}"
+    return 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# S3: Local alarms — rabbitmq-diagnostics check_local_alarms
+# ---------------------------------------------------------------------------
+s3_local_alarms() {
+  "${RMQ_DIAGNOSTICS}" -q check_local_alarms
+}
+
+# ---------------------------------------------------------------------------
+# S4: Management API health endpoint
+# ---------------------------------------------------------------------------
+s4_mgmt_api() {
+  local url="${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}/api/healthchecks/node"
+  local body
+  body=$(mgmt_curl "${url}" 2>&1)
+  local rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    echo "curl failed (exit ${rc}): ${body}"
+    return 1
+  fi
+  # Response must be {"status":"ok"} — pipe body to python3 via stdin for safe parsing.
+  if echo "${body}" | python3 -c "
+import sys, json
+data = json.loads(sys.stdin.read())
+if data.get('status') != 'ok':
+    print('status not ok: ' + repr(data), file=sys.stderr)
+    sys.exit(1)
+" 2>&1; then
+    return 0
+  else
+    echo "unexpected response: ${body}"
+    return 1
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# S5: AMQP round-trip via management HTTP API (version-independent curl path)
+# Steps:
+#   1. PUT  /api/queues/%2F/<queue>        — declare durable quorum queue
+#   2. POST /api/exchanges/%2F/amq.default/publish — publish one message
+#   3. POST /api/queues/%2F/<queue>/get    — consume + ack one message
+#   4. Assert decoded payload matches sent payload
+#   5. DELETE /api/queues/%2F/<queue>      — cleanup (always)
+# Uses URL-encoded default vhost %2F throughout.
+# ---------------------------------------------------------------------------
+SMOKE_QUEUE="smoke-test-q-$$"
+SMOKE_PAYLOAD="smoke-test-payload-$$"
+
+s5_amqp_roundtrip() {
+  local base_url="${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}"
+  local vhost="%2F"
+  local rc body
+
+  # Step 1: Declare a durable quorum queue.
+  body=$(mgmt_curl \
+    -X PUT \
+    -H "Content-Type: application/json" \
+    -d "{\"durable\":true,\"arguments\":{\"x-queue-type\":\"quorum\"}}" \
+    "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" 2>&1)
+  rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    echo "queue declare failed (exit ${rc}): ${body}"
+    return 1
+  fi
+
+  # Step 2: Build publish JSON using python3 (base64 encodes payload safely).
+  local pub_json
+  pub_json=$(python3 - "${SMOKE_QUEUE}" "${SMOKE_PAYLOAD}" <<'PYEOF'
+import base64, json, sys
+queue_name = sys.argv[1]
+payload    = sys.argv[2]
+print(json.dumps({
+    "properties": {},
+    "routing_key": queue_name,
+    "payload": base64.b64encode(payload.encode()).decode(),
+    "payload_encoding": "base64"
+}))
+PYEOF
+)
+  body=$(mgmt_curl \
+    -X POST \
+    -H "Content-Type: application/json" \
+    -d "${pub_json}" \
+    "${base_url}/api/exchanges/${vhost}/amq.default/publish" 2>&1)
+  rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
+    echo "publish failed (exit ${rc}): ${body}"
+    return 1
+  fi
+  # Check routed=true in response.
+  if ! echo "${body}" | python3 -c "
+import sys, json
+data = json.loads(sys.stdin.read())
+if not data.get('routed', False):
+    print('message not routed; response: ' + repr(data), file=sys.stderr)
+    sys.exit(1)
+" 2>&1; then
+    mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
+    return 1
+  fi
+
+  # Step 3: Get one message from the queue, auto-ack.
+  body=$(mgmt_curl \
+    -X POST \
+    -H "Content-Type: application/json" \
+    -d '{"count":1,"ackmode":"ack_requeue_false","encoding":"base64"}' \
+    "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}/get" 2>&1)
+  rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
+    echo "get failed (exit ${rc}): ${body}"
+    return 1
+  fi
+
+  # Step 4: Decode payload and compare — always cleanup first.
+  mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
+
+  local decoded
+  decoded=$(echo "${body}" | python3 - "${SMOKE_PAYLOAD}" <<'PYEOF'
+import base64, json, sys
+expected = sys.argv[1]
+messages = json.loads(sys.stdin.read())
+if not messages:
+    print("no messages returned", file=sys.stderr)
+    sys.exit(1)
+msg = messages[0]
+enc = msg.get("payload_encoding", "string")
+raw = msg.get("payload", "")
+if enc == "base64":
+    got = base64.b64decode(raw).decode()
+else:
+    got = raw
+if got != expected:
+    print("payload mismatch: got {!r}, expected {!r}".format(got, expected), file=sys.stderr)
+    sys.exit(1)
+PYEOF
+)
+  rc=$?
+  if [[ ${rc} -ne 0 ]]; then
+    echo "payload assertion failed: ${decoded}"
+    return 1
+  fi
+
+  return 0
+}
+
+# ---------------------------------------------------------------------------
+# Run all checks
+# ---------------------------------------------------------------------------
+echo "=== RabbitMQ smoke tests starting on ${RMQ_HOST} ==="
+echo "    management: ${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}"
+echo "    AMQP listener check port: ${AMQP_CHECK_PORT}"
+echo "    operator user: ${OPERATOR_USER}"
+echo ""
+
+run_check "S1 node health (check_running)"           s1_node_health
+run_check "S2 AMQP listener port ${AMQP_CHECK_PORT}" s2_listeners
+run_check "S3 local alarms (check_local_alarms)"     s3_local_alarms
+run_check "S4 management API healthcheck"             s4_mgmt_api
+run_check "S5 AMQP round-trip (mgmt HTTP API)"       s5_amqp_roundtrip
+
+echo ""
+echo "=== Results: $((TOTAL - FAILURES))/${TOTAL} passed, ${FAILURES} failed ==="
+
+exit "${FAILURES}"

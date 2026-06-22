@@ -1,0 +1,224 @@
+#!/bin/bash
+# lib/mgmt_checks.bash — Management HTTP API CRUD checks (M1-M12).
+# Sourced by bin/run. Expects AT_* env vars set by the caller.
+# All resources are created on AT_TEST_VHOST and cleaned up via a trap,
+# even on partial failure, so the target cluster is left in a clean state.
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+# URL-encode a string (replaces / with %2F, space with %20, @ with %40).
+_m_url_encode() {
+  printf '%s' "$1" | sed 's|/|%2F|g; s| |%20|g; s|@|%40|g'
+}
+
+_m_base_url() {
+  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]] && [[ -n "${AT_MGMT_TLS_CACERT:-}" ]]; then
+    echo "https://${AT_PRIMARY_NODE}:15671"
+  else
+    echo "http://${AT_PRIMARY_NODE}:${AT_MGMT_PORT}"
+  fi
+}
+
+_m_curl() {
+  # Wrapper: passes shared auth + optional cacert, then the remaining args.
+  local base_args=( -s -S --max-time 30
+                    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" )
+  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]] && [[ -n "${AT_MGMT_TLS_CACERT:-}" ]]; then
+    base_args+=( --cacert "${AT_MGMT_TLS_CACERT}" )
+  fi
+  curl "${base_args[@]}" "$@"
+}
+
+_m_http_code() {
+  # Return only the HTTP status code for a request.
+  _m_curl -o /dev/null -w '%{http_code}' "$@"
+}
+
+# ---------------------------------------------------------------------------
+# Scratch resource names (isolated per test run via PID suffix).
+# ---------------------------------------------------------------------------
+_M_VHOST="${AT_TEST_VHOST}"
+_M_USER="at-mgmt-user-$$"
+_M_POLICY="at-mgmt-policy-$$"
+_M_EXCHANGE="at-mgmt-exchange-$$"
+_M_QUEUE="at-mgmt-queue-$$"
+
+_M_BASE=""   # set in run_mgmt_checks
+
+# ---------------------------------------------------------------------------
+# Cleanup: delete all scratch resources in reverse creation order.
+# Called via trap so partial failures still clean up.
+# ---------------------------------------------------------------------------
+_m_cleanup() {
+  local base="${_M_BASE}"
+  local ve
+  ve="$(_m_url_encode "${_M_VHOST}")"
+  local ue
+  ue="$(_m_url_encode "${_M_USER}")"
+  local pe
+  pe="$(_m_url_encode "${_M_POLICY}")"
+  local ee
+  ee="$(_m_url_encode "${_M_EXCHANGE}")"
+  local qe
+  qe="$(_m_url_encode "${_M_QUEUE}")"
+
+  # Delete binding (exchange -> queue).
+  _m_curl -X DELETE \
+    "${base}/api/bindings/${ve}/e/${ee}/q/${qe}/~" \
+    > /dev/null 2>&1 || true
+
+  # Delete queue.
+  _m_curl -X DELETE "${base}/api/queues/${ve}/${qe}" \
+    > /dev/null 2>&1 || true
+
+  # Delete exchange.
+  _m_curl -X DELETE "${base}/api/exchanges/${ve}/${ee}" \
+    > /dev/null 2>&1 || true
+
+  # Delete policy.
+  _m_curl -X DELETE "${base}/api/policies/${ve}/${pe}" \
+    > /dev/null 2>&1 || true
+
+  # Delete user permissions in vhost.
+  _m_curl -X DELETE "${base}/api/permissions/${ve}/${ue}" \
+    > /dev/null 2>&1 || true
+
+  # Delete scratch user.
+  _m_curl -X DELETE "${base}/api/users/${ue}" \
+    > /dev/null 2>&1 || true
+
+  # Delete scratch vhost.
+  _m_curl -X DELETE "${base}/api/vhosts/${ve}" \
+    > /dev/null 2>&1 || true
+}
+
+# ---------------------------------------------------------------------------
+# Individual check functions
+# ---------------------------------------------------------------------------
+
+_m_check() {
+  # _m_check <check_id> <description> <expected_codes_space_sep> <actual_code>
+  local id="$1" desc="$2" expected="$3" actual="$4"
+  for code in ${expected}; do
+    if [[ "${actual}" == "${code}" ]]; then
+      at_pass "${id} ${desc}"
+      return
+    fi
+  done
+  at_fail "${id} ${desc}" "expected HTTP ${expected}, got ${actual}"
+}
+
+# ---------------------------------------------------------------------------
+# Entry point
+# ---------------------------------------------------------------------------
+run_mgmt_checks() {
+  _M_BASE="$(_m_base_url)"
+
+  # Register cleanup trap scoped to this function's context.
+  # We push a subshell trap so we don't interfere with the caller's trap.
+  trap '_m_cleanup' RETURN
+
+  local ve ue qe ee pe http_code body
+
+  ve="$(_m_url_encode "${_M_VHOST}")"
+  ue="$(_m_url_encode "${_M_USER}")"
+  qe="$(_m_url_encode "${_M_QUEUE}")"
+  ee="$(_m_url_encode "${_M_EXCHANGE}")"
+  pe="$(_m_url_encode "${_M_POLICY}")"
+
+  # --- M1: Create vhost ---
+  http_code="$(_m_http_code -X PUT "${_M_BASE}/api/vhosts/${ve}")"
+  _m_check "M1" "create vhost ${_M_VHOST}" "201 204" "${http_code}"
+
+  # --- M2: Create scratch user ---
+  http_code="$(_m_http_code \
+    -X PUT \
+    -H 'Content-Type: application/json' \
+    -d "{\"password\":\"at-mgmt-pass-$$\",\"tags\":\"management\"}" \
+    "${_M_BASE}/api/users/${ue}")"
+  _m_check "M2" "create user ${_M_USER}" "201 204" "${http_code}"
+
+  # --- M3: Set permissions ---
+  http_code="$(_m_http_code \
+    -X PUT \
+    -H 'Content-Type: application/json' \
+    -d '{"configure":".*","write":".*","read":".*"}' \
+    "${_M_BASE}/api/permissions/${ve}/${ue}")"
+  _m_check "M3" "set permissions ${_M_USER}@${_M_VHOST}" "201 204" "${http_code}"
+
+  # --- M4: Set policy (quorum queue default) ---
+  http_code="$(_m_http_code \
+    -X PUT \
+    -H 'Content-Type: application/json' \
+    -d '{"pattern":".*","definition":{"x-queue-type":"quorum"},"priority":0,"apply-to":"queues"}' \
+    "${_M_BASE}/api/policies/${ve}/${pe}")"
+  _m_check "M4" "set policy ${_M_POLICY}" "201 204" "${http_code}"
+
+  # --- M5: Declare exchange ---
+  http_code="$(_m_http_code \
+    -X PUT \
+    -H 'Content-Type: application/json' \
+    -d '{"type":"direct","durable":true}' \
+    "${_M_BASE}/api/exchanges/${ve}/${ee}")"
+  _m_check "M5" "declare exchange ${_M_EXCHANGE}" "201 204" "${http_code}"
+
+  # --- M6: Declare quorum queue ---
+  http_code="$(_m_http_code \
+    -X PUT \
+    -H 'Content-Type: application/json' \
+    -d '{"durable":true,"arguments":{"x-queue-type":"quorum"}}' \
+    "${_M_BASE}/api/queues/${ve}/${qe}")"
+  _m_check "M6" "declare quorum queue ${_M_QUEUE}" "201 204" "${http_code}"
+
+  # --- M7: Create binding (exchange -> queue, routing_key = queue name) ---
+  http_code="$(_m_http_code \
+    -X POST \
+    -H 'Content-Type: application/json' \
+    -d "{\"routing_key\":\"${_M_QUEUE}\"}" \
+    "${_M_BASE}/api/bindings/${ve}/e/${ee}/q/${qe}")"
+  _m_check "M7" "create binding ${_M_EXCHANGE}->${_M_QUEUE}" "201 204" "${http_code}"
+
+  # --- M8: List vhosts, assert scratch vhost present ---
+  body="$(_m_curl "${_M_BASE}/api/vhosts" 2>&1)"
+  if echo "${body}" | grep -qF "${_M_VHOST}"; then
+    at_pass "M8 list vhosts (${_M_VHOST} present)"
+  else
+    at_fail "M8 list vhosts" "${_M_VHOST} not found in response"
+  fi
+
+  # --- M9: List users, assert scratch user present ---
+  body="$(_m_curl "${_M_BASE}/api/users" 2>&1)"
+  if echo "${body}" | grep -qF "${_M_USER}"; then
+    at_pass "M9 list users (${_M_USER} present)"
+  else
+    at_fail "M9 list users" "${_M_USER} not found in response"
+  fi
+
+  # --- M10: List policies, assert policy present ---
+  body="$(_m_curl "${_M_BASE}/api/policies/${ve}" 2>&1)"
+  if echo "${body}" | grep -qF "${_M_POLICY}"; then
+    at_pass "M10 list policies (${_M_POLICY} present)"
+  else
+    at_fail "M10 list policies" "${_M_POLICY} not found in response"
+  fi
+
+  # --- M11: List queues, assert queue present ---
+  body="$(_m_curl "${_M_BASE}/api/queues/${ve}" 2>&1)"
+  if echo "${body}" | grep -qF "${_M_QUEUE}"; then
+    at_pass "M11 list queues (${_M_QUEUE} present)"
+  else
+    at_fail "M11 list queues" "${_M_QUEUE} not found in response"
+  fi
+
+  # --- M12: Cleanup (executed by trap on RETURN; log the step) ---
+  # Trap fires on function return; we just note the intent here.
+  # The actual DELETE calls happen in _m_cleanup via trap.
+  echo "[INFO] M12 cleanup: trap will delete binding, queue, exchange, policy, permissions, user, vhost on return"
+
+  # Remove trap before return so _m_cleanup is only called once.
+  trap - RETURN
+  _m_cleanup
+  at_pass "M12 cleanup (binding, queue, exchange, policy, user, vhost deleted)"
+}

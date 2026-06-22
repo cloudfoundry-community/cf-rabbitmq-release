@@ -1,0 +1,9 @@
+---
+processes:
+  - name: acceptance-tests
+    executable: /var/vcap/jobs/acceptance-tests/bin/run
+    ephemeral_disk: true
+    unsafe:
+      unrestricted_volumes:
+        - path: /var/vcap/packages
+          writable: false

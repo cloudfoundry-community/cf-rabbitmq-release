@@ -1,0 +1,182 @@
+#!/bin/bash
+# lib/haproxy_checks.bash — HAProxy LB checks (H1-H5).
+# Sourced by bin/run. Expects AT_* env vars set by the caller.
+# AT_HAPROXY_IP is injected from the rabbitmq-haproxy BOSH link.
+# H4/H5 use socat to query the HAProxy stats socket; if socat is absent
+# these checks are skipped with a note (not counted as failures).
+
+_HAPROXY_SOCK="/var/vcap/sys/run/rabbitmq-haproxy/haproxy.sock"
+
+# ---------------------------------------------------------------------------
+# H1: HAProxy process reachable — curl to management port through HAProxy IP.
+# This doubles as a liveness check: if haproxy is not running or not routing,
+# the curl will fail before we reach H3.
+# ---------------------------------------------------------------------------
+_at_h1_haproxy_reachable() {
+  local check="H1 HAProxy reachable (curl mgmt via HAProxy IP)"
+
+  if [[ -z "${AT_HAPROXY_IP:-}" ]]; then
+    at_fail "${check}" "AT_HAPROXY_IP is empty — rabbitmq-haproxy link produced no instances"
+    return
+  fi
+
+  local http_code exit_code=0
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
+    --max-time 15 \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    "http://${AT_HAPROXY_IP}:${AT_MGMT_PORT}/api/healthchecks/node" 2>&1)" || exit_code=$?
+
+  if [[ "${exit_code}" -ne 0 ]]; then
+    at_fail "${check}" "curl exited ${exit_code}"
+    return
+  fi
+
+  if [[ "${http_code}" == "200" ]]; then
+    at_pass "${check} (HTTP 200)"
+  else
+    at_fail "${check}" "expected HTTP 200, got ${http_code}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# H2: AMQP port (5672) reachable through HAProxy IP via nc.
+# ---------------------------------------------------------------------------
+_at_h2_amqp_port_via_haproxy() {
+  local check="H2 AMQP port ${AT_AMQP_PORT} reachable via HAProxy"
+
+  if [[ -z "${AT_HAPROXY_IP:-}" ]]; then
+    at_fail "${check}" "AT_HAPROXY_IP is empty"
+    return
+  fi
+
+  if command -v nc > /dev/null 2>&1; then
+    local output exit_code=0
+    output="$(nc -zv "${AT_HAPROXY_IP}" "${AT_AMQP_PORT}" 2>&1)" || exit_code=$?
+    if [[ "${exit_code}" -eq 0 ]]; then
+      at_pass "${check}"
+    else
+      at_fail "${check}" "nc -zv failed (exit ${exit_code}): ${output}"
+    fi
+  else
+    # Fall back to bash /dev/tcp if nc is absent.
+    local exit_code=0
+    timeout 10 bash -c \
+      "exec 3<>/dev/tcp/${AT_HAPROXY_IP}/${AT_AMQP_PORT}; echo -n '' >&3; exec 3>&-" \
+      > /dev/null 2>&1 || exit_code=$?
+    if [[ "${exit_code}" -eq 0 ]]; then
+      at_pass "${check} (via /dev/tcp fallback)"
+    else
+      at_fail "${check}" "/dev/tcp connect failed (exit ${exit_code})"
+    fi
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# H3: Management port reachable through HAProxy (curl healthcheck).
+# ---------------------------------------------------------------------------
+_at_h3_mgmt_port_via_haproxy() {
+  local check="H3 management port ${AT_MGMT_PORT} reachable via HAProxy"
+
+  if [[ -z "${AT_HAPROXY_IP:-}" ]]; then
+    at_fail "${check}" "AT_HAPROXY_IP is empty"
+    return
+  fi
+
+  local http_code exit_code=0
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
+    --max-time 15 \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    "http://${AT_HAPROXY_IP}:${AT_MGMT_PORT}/api/healthchecks/node" 2>&1)" || exit_code=$?
+
+  if [[ "${exit_code}" -ne 0 ]]; then
+    at_fail "${check}" "curl exited ${exit_code}"
+    return
+  fi
+
+  if [[ "${http_code}" == "200" ]]; then
+    at_pass "${check} (HTTP 200)"
+  else
+    at_fail "${check}" "expected HTTP 200, got ${http_code}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# H4: HAProxy stats socket responds to "show info".
+# Requires socat. Skipped (not failed) when socat is absent.
+# ---------------------------------------------------------------------------
+_at_h4_haproxy_stats_info() {
+  local check="H4 HAProxy stats socket show info"
+
+  if ! command -v socat > /dev/null 2>&1; then
+    echo "[SKIP] ${check}: socat not found on this VM"
+    return
+  fi
+
+  if [[ ! -S "${_HAPROXY_SOCK}" ]]; then
+    at_fail "${check}" "stats socket ${_HAPROXY_SOCK} not found or not a socket"
+    return
+  fi
+
+  local output exit_code=0
+  output="$(echo 'show info' | timeout 10 socat stdio "${_HAPROXY_SOCK}" 2>&1)" || exit_code=$?
+  if [[ "${exit_code}" -ne 0 ]]; then
+    at_fail "${check}" "socat exited ${exit_code}: ${output}"
+    return
+  fi
+
+  if [[ -n "${output}" ]]; then
+    at_pass "${check} (got $(echo "${output}" | wc -l) lines)"
+  else
+    at_fail "${check}" "empty response from stats socket"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# H5: All backend servers in UP state per HAProxy stats socket.
+# Requires socat. Skipped (not failed) when socat is absent.
+# ---------------------------------------------------------------------------
+_at_h5_haproxy_backends_up() {
+  local check="H5 all HAProxy backend servers UP"
+
+  if ! command -v socat > /dev/null 2>&1; then
+    echo "[SKIP] ${check}: socat not found on this VM"
+    return
+  fi
+
+  if [[ ! -S "${_HAPROXY_SOCK}" ]]; then
+    at_fail "${check}" "stats socket ${_HAPROXY_SOCK} not found"
+    return
+  fi
+
+  local output exit_code=0
+  output="$(echo 'show servers state' | timeout 10 socat stdio "${_HAPROXY_SOCK}" 2>&1)" || exit_code=$?
+  if [[ "${exit_code}" -ne 0 ]]; then
+    at_fail "${check}" "socat exited ${exit_code}: ${output}"
+    return
+  fi
+
+  # show servers state output:
+  # version 1
+  # <be_id> <be_name> <srv_id> <srv_name> <srv_addr> <srv_op_state> <srv_admin_state> ...
+  # srv_op_state: 0=MAINT, 1=DRAIN, 2=UP, 3=NOLB
+  # We consider state 2 (UP) as healthy; we report any non-UP backends.
+  local not_up
+  not_up="$(echo "${output}" | awk 'NR>2 && $6 != "2" {print $4 " state=" $6}')"
+
+  if [[ -z "${not_up}" ]]; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "non-UP backend servers: ${not_up}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Entry point called by bin/run.
+# ---------------------------------------------------------------------------
+run_haproxy_checks() {
+  _at_h1_haproxy_reachable
+  _at_h2_amqp_port_via_haproxy
+  _at_h3_mgmt_port_via_haproxy
+  _at_h4_haproxy_stats_info
+  _at_h5_haproxy_backends_up
+}

@@ -1,0 +1,8 @@
+#!/bin/bash
+# post-deploy: invoked by BOSH after all instances in the instance group converge.
+# Delegates to bin/smoke-tests and propagates its exit code so that a non-zero
+# result causes BOSH to mark the deploy as failed.
+
+set -euo pipefail
+
+exec /var/vcap/jobs/smoke-tests/bin/smoke-tests

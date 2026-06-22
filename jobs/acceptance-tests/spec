@@ -1,0 +1,58 @@
+# vim: set filetype=yaml :
+---
+name: acceptance-tests
+lifecycle: errand
+
+packages: []
+
+templates:
+  run.bash.erb:                           bin/run
+  lib/amqp_checks.bash.erb:              lib/amqp_checks.bash
+  lib/mgmt_checks.bash.erb:              lib/mgmt_checks.bash
+  lib/cluster_checks.bash.erb:           lib/cluster_checks.bash
+  lib/haproxy_checks.bash.erb:           lib/haproxy_checks.bash
+  lib/plugin_checks.bash.erb:            lib/plugin_checks.bash
+  config/bpm.yml.erb:                    config/bpm.yml
+
+consumes:
+  - name: rabbitmq-server
+    type: rabbitmq-server
+  - name: rabbitmq-haproxy
+    type: rabbitmq-haproxy
+
+properties:
+  acceptance-tests.operator_username:
+    description: "RabbitMQ operator admin username. If omitted, the value from the rabbitmq-server link (rabbitmq-server.administrators.management.username) is used."
+
+  acceptance-tests.operator_password:
+    description: "RabbitMQ operator admin password. If omitted, the value from the rabbitmq-server link (rabbitmq-server.administrators.management.password) is used."
+
+  acceptance-tests.rabbitmq_mgmt_port:
+    description: "RabbitMQ management API port."
+    default: 15672
+
+  acceptance-tests.rabbitmq_amqp_port:
+    description: "RabbitMQ AMQP plain-text port."
+    default: 5672
+
+  acceptance-tests.tls.enabled:
+    description: "Whether AMQP TLS (port 5671) is enabled. When true, A2 verifies the TLS cert chain via openssl s_client."
+    default: false
+
+  acceptance-tests.tls.cacert:
+    description: "PEM-encoded CA certificate for AMQP TLS verification (port 5671)."
+
+  acceptance-tests.management_tls.enabled:
+    description: "Whether HTTPS management (port 15671) is enabled. When true, MH1 and MH2 run against the TLS management endpoint."
+    default: false
+
+  acceptance-tests.management_tls.cacert:
+    description: "PEM-encoded CA certificate for HTTPS management TLS verification (port 15671)."
+
+  acceptance-tests.enabled_plugins:
+    description: "List of RabbitMQ plugins currently enabled. Plugin port checks (P1-P8) run only for plugins present in this list."
+    default: []
+
+  acceptance-tests.test_vhost:
+    description: "Scratch vhost created and deleted by acceptance tests. Must not collide with production vhosts."
+    default: "acceptance-test-vhost"

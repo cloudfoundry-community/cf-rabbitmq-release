@@ -1,0 +1,251 @@
+#!/bin/bash
+# lib/amqp_checks.bash — AMQP/AMQPS acceptance checks (A1, A2, A3).
+# Sourced by bin/run. Expects AT_* env vars set by the caller.
+# All curl calls target the management HTTP API (v2/Go-compatible, no rabbitmqadmin).
+
+# rabbitmqadmin is a v2/Go binary in RabbitMQ 4.x with an incompatible CLI;
+# all AMQP pub/sub is performed via direct curl calls to the management REST API.
+
+_RMQCTL="/var/vcap/packages/rabbitmq-server/bin/rabbitmqctl"
+
+# URL-encode a string (replace / with %2F, space with %20, @ with %40).
+_url_encode() {
+  local raw="$1"
+  # Use printf + sed for portability; handles vhost "/" -> "%2F".
+  printf '%s' "${raw}" \
+    | sed 's|/|%2F|g; s| |%20|g; s|@|%40|g'
+}
+
+# Build the base management API URL (HTTP or HTTPS).
+_mgmt_base_url() {
+  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]]; then
+    echo "https://${AT_PRIMARY_NODE}:15671"
+  else
+    echo "http://${AT_PRIMARY_NODE}:${AT_MGMT_PORT}"
+  fi
+}
+
+# Common curl flags (auth + optional cacert).
+_mgmt_curl_args() {
+  local args=( -s -S -f --max-time 30
+               -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" )
+  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]] && [[ -n "${AT_MGMT_TLS_CACERT:-}" ]]; then
+    args+=( --cacert "${AT_MGMT_TLS_CACERT}" )
+  fi
+  printf '%s\n' "${args[@]}"
+}
+
+# ---------------------------------------------------------------------------
+# A1: AMQP round-trip via management HTTP API.
+#   1. Declare a quorum queue on AT_TEST_VHOST.
+#   2. Publish a message via POST /api/exchanges/{vhost}/amq.default/publish.
+#   3. GET one message from the queue.
+#   4. Assert the body matches.
+#   5. Delete the queue.
+# Uses a scratch queue distinct from the mgmt_checks scratch resources.
+# ---------------------------------------------------------------------------
+_at_a1_amqp_roundtrip() {
+  local check="A1 AMQP round-trip (mgmt API)"
+  local base_url
+  base_url="$(_mgmt_base_url)"
+  local vhost_enc
+  vhost_enc="$(_url_encode "${AT_TEST_VHOST}")"
+  local queue="at-a1-roundtrip"
+  local queue_enc
+  queue_enc="$(_url_encode "${queue}")"
+  local payload_sent="acceptance-test-payload-$$"
+  local http_code body
+
+  # Ensure the vhost exists (created by mgmt_checks; tolerate if not yet run).
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    ${AT_MGMT_TLS_ENABLED:+--cacert "${AT_MGMT_TLS_CACERT:-}"} \
+    -X PUT \
+    "${base_url}/api/vhosts/${vhost_enc}")"
+  if [[ "${http_code}" != "201" && "${http_code}" != "204" ]]; then
+    at_fail "${check}" "could not ensure vhost exists (HTTP ${http_code})"
+    return
+  fi
+
+  # Declare a quorum queue.
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    ${AT_MGMT_TLS_ENABLED:+--cacert "${AT_MGMT_TLS_CACERT:-}"} \
+    -X PUT \
+    -H 'Content-Type: application/json' \
+    -d '{"durable":true,"arguments":{"x-queue-type":"quorum"}}' \
+    "${base_url}/api/queues/${vhost_enc}/${queue_enc}")"
+  if [[ "${http_code}" != "201" && "${http_code}" != "204" ]]; then
+    at_fail "${check}" "queue declare failed (HTTP ${http_code})"
+    return
+  fi
+
+  # Publish via the default exchange; assert the broker routed it to the queue.
+  local pub_resp
+  pub_resp="$(curl -s -S -w $'\n%{http_code}' \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    ${AT_MGMT_TLS_ENABLED:+--cacert "${AT_MGMT_TLS_CACERT:-}"} \
+    -X POST \
+    -H 'Content-Type: application/json' \
+    -d "{\"properties\":{\"delivery_mode\":2},\"routing_key\":\"${queue}\",\"payload\":\"${payload_sent}\",\"payload_encoding\":\"string\"}" \
+    "${base_url}/api/exchanges/${vhost_enc}/amq.default/publish" 2>&1)"
+  http_code="$(printf '%s' "${pub_resp}" | tail -n1)"
+  if [[ "${http_code}" != "200" ]] || ! printf '%s' "${pub_resp}" | grep -q '"routed":true'; then
+    # Clean up queue before failing.
+    curl -s -o /dev/null \
+      -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+      ${AT_MGMT_TLS_ENABLED:+--cacert "${AT_MGMT_TLS_CACERT:-}"} \
+      -X DELETE \
+      "${base_url}/api/queues/${vhost_enc}/${queue_enc}" || true
+    at_fail "${check}" "publish not routed to queue (HTTP ${http_code}); resp: ${pub_resp}"
+    return
+  fi
+
+  # GET one message (ackmode: ack_requeue_false consumes it).
+  body="$(curl -s -S \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    ${AT_MGMT_TLS_ENABLED:+--cacert "${AT_MGMT_TLS_CACERT:-}"} \
+    -X POST \
+    -H 'Content-Type: application/json' \
+    -d '{"count":1,"ackmode":"ack_requeue_false","encoding":"auto"}' \
+    "${base_url}/api/queues/${vhost_enc}/${queue_enc}/get" 2>&1)"
+
+  # Clean up queue unconditionally.
+  curl -s -o /dev/null \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    ${AT_MGMT_TLS_ENABLED:+--cacert "${AT_MGMT_TLS_CACERT:-}"} \
+    -X DELETE \
+    "${base_url}/api/queues/${vhost_enc}/${queue_enc}" || true
+
+  if echo "${body}" | grep -qF "${payload_sent}"; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "consumed message body did not match sent payload; got: ${body}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# A2: AMQPS TLS handshake on port 5671 (when tls.enabled).
+#   openssl s_client verifies the cert chain; no verify error = pass.
+# ---------------------------------------------------------------------------
+_at_a2_amqps_tls_handshake() {
+  local check="A2 AMQPS TLS handshake (port 5671)"
+  if [[ "${AT_TLS_ENABLED}" != "true" ]]; then
+    echo "[SKIP] ${check}: tls.enabled=false"
+    return
+  fi
+  if [[ -z "${AT_TLS_CACERT:-}" ]]; then
+    at_fail "${check}" "tls.enabled=true but tls.cacert is empty"
+    return
+  fi
+
+  local output exit_code=0
+  output="$(echo -n | timeout 15 openssl s_client \
+    -connect "${AT_PRIMARY_NODE}:5671" \
+    -CAfile "${AT_TLS_CACERT}" \
+    -verify_return_error \
+    2>&1)" || exit_code=$?
+
+  if [[ "${exit_code}" -ne 0 ]] || echo "${output}" | grep -q 'Verify return code: [^0]'; then
+    at_fail "${check}" "TLS verify failed: $(echo "${output}" | grep -E 'Verify return code|error' | head -3)"
+    return
+  fi
+  at_pass "${check}"
+}
+
+# ---------------------------------------------------------------------------
+# A3: Management HTTPS pub/sub (port 15671, when management_tls.enabled).
+#   Publishes and consumes via the HTTPS management API using AT_MGMT_TLS_CACERT.
+# ---------------------------------------------------------------------------
+_at_a3_mgmt_https_pubsub() {
+  local check="A3 AMQPS mgmt-HTTPS pub/sub (port 15671)"
+  if [[ "${AT_MGMT_TLS_ENABLED}" != "true" ]]; then
+    echo "[SKIP] ${check}: management_tls.enabled=false"
+    return
+  fi
+  if [[ -z "${AT_MGMT_TLS_CACERT:-}" ]]; then
+    at_fail "${check}" "management_tls.enabled=true but management_tls.cacert is empty"
+    return
+  fi
+
+  local vhost_enc queue queue_enc payload_sent body http_code
+  vhost_enc="$(_url_encode "${AT_TEST_VHOST}")"
+  queue="at-a3-mgmt-https"
+  queue_enc="$(_url_encode "${queue}")"
+  payload_sent="at-a3-payload-$$"
+
+  # Ensure vhost (tolerate 204 = already exists).
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    --cacert "${AT_MGMT_TLS_CACERT}" \
+    -X PUT \
+    "https://${AT_PRIMARY_NODE}:15671/api/vhosts/${vhost_enc}")"
+  if [[ "${http_code}" != "201" && "${http_code}" != "204" ]]; then
+    at_fail "${check}" "could not ensure vhost (HTTP ${http_code})"
+    return
+  fi
+
+  # Declare queue.
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    --cacert "${AT_MGMT_TLS_CACERT}" \
+    -X PUT \
+    -H 'Content-Type: application/json' \
+    -d '{"durable":true,"arguments":{"x-queue-type":"quorum"}}' \
+    "https://${AT_PRIMARY_NODE}:15671/api/queues/${vhost_enc}/${queue_enc}")"
+  if [[ "${http_code}" != "201" && "${http_code}" != "204" ]]; then
+    at_fail "${check}" "queue declare failed (HTTP ${http_code})"
+    return
+  fi
+
+  # Publish; assert the broker routed it to the queue.
+  local pub_resp
+  pub_resp="$(curl -s -S -w $'\n%{http_code}' \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    --cacert "${AT_MGMT_TLS_CACERT}" \
+    -X POST \
+    -H 'Content-Type: application/json' \
+    -d "{\"properties\":{\"delivery_mode\":2},\"routing_key\":\"${queue}\",\"payload\":\"${payload_sent}\",\"payload_encoding\":\"string\"}" \
+    "https://${AT_PRIMARY_NODE}:15671/api/exchanges/${vhost_enc}/amq.default/publish" 2>&1)"
+  http_code="$(printf '%s' "${pub_resp}" | tail -n1)"
+  if [[ "${http_code}" != "200" ]] || ! printf '%s' "${pub_resp}" | grep -q '"routed":true'; then
+    curl -s -o /dev/null \
+      -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+      --cacert "${AT_MGMT_TLS_CACERT}" \
+      -X DELETE \
+      "https://${AT_PRIMARY_NODE}:15671/api/queues/${vhost_enc}/${queue_enc}" || true
+    at_fail "${check}" "publish not routed to queue (HTTP ${http_code}); resp: ${pub_resp}"
+    return
+  fi
+
+  # Consume.
+  body="$(curl -s -S \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    --cacert "${AT_MGMT_TLS_CACERT}" \
+    -X POST \
+    -H 'Content-Type: application/json' \
+    -d '{"count":1,"ackmode":"ack_requeue_false","encoding":"auto"}' \
+    "https://${AT_PRIMARY_NODE}:15671/api/queues/${vhost_enc}/${queue_enc}/get" 2>&1)"
+
+  # Clean up.
+  curl -s -o /dev/null \
+    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
+    --cacert "${AT_MGMT_TLS_CACERT}" \
+    -X DELETE \
+    "https://${AT_PRIMARY_NODE}:15671/api/queues/${vhost_enc}/${queue_enc}" || true
+
+  if echo "${body}" | grep -qF "${payload_sent}"; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "body mismatch; got: ${body}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Entry point called by bin/run.
+# ---------------------------------------------------------------------------
+run_amqp_checks() {
+  _at_a1_amqp_roundtrip
+  _at_a2_amqps_tls_handshake
+  _at_a3_mgmt_https_pubsub
+}

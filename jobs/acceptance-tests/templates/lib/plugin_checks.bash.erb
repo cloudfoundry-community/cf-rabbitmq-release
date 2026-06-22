@@ -1,0 +1,237 @@
+#!/bin/bash
+# lib/plugin_checks.bash — Plugin interface checks (P1-P8).
+# Sourced by bin/run. Expects AT_* env vars set by the caller.
+# Each check runs only when the associated plugin is in AT_ENABLED_PLUGINS.
+# AT_ENABLED_PLUGINS is a space-separated list of plugin names.
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+# Check whether a plugin name is in AT_ENABLED_PLUGINS.
+_plugin_enabled() {
+  local plugin="$1"
+  local p
+  for p in ${AT_ENABLED_PLUGINS}; do
+    if [[ "${p}" == "${plugin}" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+# Check TCP port reachability using nc (with /dev/tcp fallback).
+_check_tcp_port() {
+  local host="$1"
+  local port="$2"
+  if command -v nc > /dev/null 2>&1; then
+    nc -zv "${host}" "${port}" > /dev/null 2>&1
+  else
+    timeout 10 bash -c \
+      "exec 3<>/dev/tcp/${host}/${port}; echo -n '' >&3; exec 3>&-" \
+      > /dev/null 2>&1
+  fi
+}
+
+# Check TLS port via openssl s_client.
+# Returns 0 if the handshake completes without a verify error.
+_check_tls_port() {
+  local host="$1"
+  local port="$2"
+  local cacert="${3:-}"
+  local cmd=( openssl s_client -connect "${host}:${port}" -verify_return_error )
+  if [[ -n "${cacert}" ]]; then
+    cmd+=( -CAfile "${cacert}" )
+  fi
+  echo -n | timeout 15 "${cmd[@]}" > /dev/null 2>&1
+}
+
+# Check HTTP endpoint reachability via curl.
+# Accepts any 1xx-4xx response as "reachable" (server responded).
+_check_http_port() {
+  local url="$1"
+  local http_code exit_code=0
+  http_code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "${url}" 2>&1)" \
+    || exit_code=$?
+  # curl exit 0 + any HTTP code from 100-499 = server is listening.
+  if [[ "${exit_code}" -ne 0 ]]; then
+    return 1
+  fi
+  if [[ "${http_code}" -ge 100 && "${http_code}" -lt 500 ]]; then
+    return 0
+  fi
+  return 1
+}
+
+# ---------------------------------------------------------------------------
+# P1: rabbitmq_stomp — TCP port 61613
+# ---------------------------------------------------------------------------
+_at_p1_stomp_tcp() {
+  local check="P1 rabbitmq_stomp TCP port 61613"
+  if ! _plugin_enabled "rabbitmq_stomp"; then
+    echo "[SKIP] ${check}: rabbitmq_stomp not in enabled_plugins"
+    return
+  fi
+  if _check_tcp_port "${AT_PRIMARY_NODE}" 61613; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "port 61613 not reachable on ${AT_PRIMARY_NODE}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# P2: rabbitmq_stomp — TLS port 61614 (only when tls.enabled)
+# ---------------------------------------------------------------------------
+_at_p2_stomp_tls() {
+  local check="P2 rabbitmq_stomp TLS port 61614"
+  if ! _plugin_enabled "rabbitmq_stomp"; then
+    echo "[SKIP] ${check}: rabbitmq_stomp not in enabled_plugins"
+    return
+  fi
+  if [[ "${AT_TLS_ENABLED}" != "true" ]]; then
+    echo "[SKIP] ${check}: tls.enabled=false"
+    return
+  fi
+  if _check_tls_port "${AT_PRIMARY_NODE}" 61614 "${AT_TLS_CACERT:-}"; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "TLS handshake failed on ${AT_PRIMARY_NODE}:61614"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# P3: rabbitmq_mqtt — TCP port 1883
+# ---------------------------------------------------------------------------
+_at_p3_mqtt_tcp() {
+  local check="P3 rabbitmq_mqtt TCP port 1883"
+  if ! _plugin_enabled "rabbitmq_mqtt"; then
+    echo "[SKIP] ${check}: rabbitmq_mqtt not in enabled_plugins"
+    return
+  fi
+  if _check_tcp_port "${AT_PRIMARY_NODE}" 1883; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "port 1883 not reachable on ${AT_PRIMARY_NODE}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# P4: rabbitmq_mqtt — TLS port 8883 (only when tls.enabled)
+# ---------------------------------------------------------------------------
+_at_p4_mqtt_tls() {
+  local check="P4 rabbitmq_mqtt TLS port 8883"
+  if ! _plugin_enabled "rabbitmq_mqtt"; then
+    echo "[SKIP] ${check}: rabbitmq_mqtt not in enabled_plugins"
+    return
+  fi
+  if [[ "${AT_TLS_ENABLED}" != "true" ]]; then
+    echo "[SKIP] ${check}: tls.enabled=false"
+    return
+  fi
+  if _check_tls_port "${AT_PRIMARY_NODE}" 8883 "${AT_TLS_CACERT:-}"; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "TLS handshake failed on ${AT_PRIMARY_NODE}:8883"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# P5: rabbitmq_web_stomp — HTTP port 15674
+# WebSocket upgrade returns 400 Bad Request to a plain HTTP GET; that is
+# still a valid response from a running server.
+# ---------------------------------------------------------------------------
+_at_p5_web_stomp() {
+  local check="P5 rabbitmq_web_stomp HTTP port 15674"
+  if ! _plugin_enabled "rabbitmq_web_stomp"; then
+    echo "[SKIP] ${check}: rabbitmq_web_stomp not in enabled_plugins"
+    return
+  fi
+  if _check_http_port "http://${AT_PRIMARY_NODE}:15674"; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "no HTTP response on ${AT_PRIMARY_NODE}:15674"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# P6: rabbitmq_web_mqtt — HTTP port 15675
+# Same semantics as P5: 400 on plain GET is acceptable.
+# ---------------------------------------------------------------------------
+_at_p6_web_mqtt() {
+  local check="P6 rabbitmq_web_mqtt HTTP port 15675"
+  if ! _plugin_enabled "rabbitmq_web_mqtt"; then
+    echo "[SKIP] ${check}: rabbitmq_web_mqtt not in enabled_plugins"
+    return
+  fi
+  if _check_http_port "http://${AT_PRIMARY_NODE}:15675"; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "no HTTP response on ${AT_PRIMARY_NODE}:15675"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# P7: rabbitmq_stream — TCP port 5552
+# ---------------------------------------------------------------------------
+_at_p7_stream_tcp() {
+  local check="P7 rabbitmq_stream TCP port 5552"
+  if ! _plugin_enabled "rabbitmq_stream"; then
+    echo "[SKIP] ${check}: rabbitmq_stream not in enabled_plugins"
+    return
+  fi
+  if _check_tcp_port "${AT_PRIMARY_NODE}" 5552; then
+    at_pass "${check}"
+  else
+    at_fail "${check}" "port 5552 not reachable on ${AT_PRIMARY_NODE}"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# P8: rabbitmq_prometheus — metrics endpoint HTTP port 15692
+# Response must be HTTP 200 and body must contain '# HELP' (Prometheus text format).
+# ---------------------------------------------------------------------------
+_at_p8_prometheus_metrics() {
+  local check="P8 rabbitmq_prometheus metrics endpoint (port 15692)"
+  if ! _plugin_enabled "rabbitmq_prometheus"; then
+    echo "[SKIP] ${check}: rabbitmq_prometheus not in enabled_plugins"
+    return
+  fi
+
+  local body http_code exit_code=0
+  body="$(curl -s -S -w '\n__HTTP_CODE__%{http_code}' \
+    --max-time 30 \
+    "http://${AT_PRIMARY_NODE}:15692/metrics" 2>&1)" || exit_code=$?
+
+  if [[ "${exit_code}" -ne 0 ]]; then
+    at_fail "${check}" "curl exited ${exit_code}"
+    return
+  fi
+
+  http_code="$(echo "${body}" | grep '__HTTP_CODE__' | sed 's/__HTTP_CODE__//')"
+  body="$(echo "${body}" | grep -v '__HTTP_CODE__')"
+
+  if [[ "${http_code}" != "200" ]]; then
+    at_fail "${check}" "expected HTTP 200, got ${http_code}"
+    return
+  fi
+
+  if echo "${body}" | grep -q '# HELP'; then
+    at_pass "${check} (HTTP 200, Prometheus text format confirmed)"
+  else
+    at_fail "${check}" "HTTP 200 but '# HELP' not found in /metrics response"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# Entry point called by bin/run.
+# ---------------------------------------------------------------------------
+run_plugin_checks() {
+  _at_p1_stomp_tcp
+  _at_p2_stomp_tls
+  _at_p3_mqtt_tcp
+  _at_p4_mqtt_tls
+  _at_p5_web_stomp
+  _at_p6_web_mqtt
+  _at_p7_stream_tcp
+  _at_p8_prometheus_metrics
+}

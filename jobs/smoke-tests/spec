@@ -1,0 +1,37 @@
+# vim: set filetype=yaml :
+---
+name: smoke-tests
+
+packages: []
+
+templates:
+  post-deploy.bash.erb:       bin/post-deploy
+  smoke-tests.bash.erb:       bin/smoke-tests
+  config/bpm.yml.erb:         config/bpm.yml
+  cacert.pem.erb:             etc/cacert.pem
+
+consumes:
+  - name: rabbitmq-server
+    type: rabbitmq-server
+
+properties:
+  smoke-tests.operator_username:
+    description: "RabbitMQ operator admin username. If omitted, the value from the rabbitmq-server link (rabbitmq-server.administrators.management.username) is used."
+
+  smoke-tests.operator_password:
+    description: "RabbitMQ operator admin password. If omitted, the value from the rabbitmq-server link (rabbitmq-server.administrators.management.password) is used."
+
+  smoke-tests.rabbitmq_mgmt_port:
+    description: "RabbitMQ management API port."
+    default: 15672
+
+  smoke-tests.rabbitmq_amqp_port:
+    description: "RabbitMQ AMQP port (plain-text). Used for listener presence assertion."
+    default: 5672
+
+  smoke-tests.tls.enabled:
+    description: "Whether TLS is enabled on the RabbitMQ node. When true, S2 checks for listener on port 5671 instead of 5672, and S4 uses HTTPS with --cacert."
+    default: false
+
+  smoke-tests.tls.cacert:
+    description: "PEM-encoded CA certificate used to verify the management HTTPS endpoint when smoke-tests.tls.enabled is true."

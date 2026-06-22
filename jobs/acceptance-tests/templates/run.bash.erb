@@ -1,0 +1,137 @@
+#!/bin/bash
+# bin/run — acceptance-tests errand entry point.
+# Sources each lib/*.bash check group, accumulates PASS/FAIL counts,
+# prints a final summary, and exits with the total failure count.
+# Usage: bosh run-errand acceptance-tests
+
+set -euo pipefail
+
+# -----------------------------------------------------------------------
+# Resolve operator credentials from link or property override.
+# -----------------------------------------------------------------------
+<%
+  link_user = link('rabbitmq-server').p('rabbitmq-server.administrators.management.username') rescue ''
+  link_pass = link('rabbitmq-server').p('rabbitmq-server.administrators.management.password') rescue ''
+  op_user   = p('acceptance-tests.operator_username', link_user)
+  op_pass   = p('acceptance-tests.operator_password', link_pass)
+
+  # Collect node IPs from rabbitmq-server link instances.
+  node_ips  = link('rabbitmq-server').instances.map(&:address)
+  # Use the first node as the primary target for single-node API calls.
+  primary_ip = node_ips.first
+
+  # Collect haproxy IP from rabbitmq-haproxy link.
+  haproxy_ip = link('rabbitmq-haproxy').instances.map(&:address).first
+%>
+
+export AT_OPERATOR_USERNAME="<%= op_user %>"
+export AT_OPERATOR_PASSWORD="<%= op_pass %>"
+export AT_PRIMARY_NODE="<%= primary_ip %>"
+export AT_NODE_IPS="<%= node_ips.join(' ') %>"
+export AT_NODE_COUNT="<%= node_ips.length %>"
+export AT_HAPROXY_IP="<%= haproxy_ip %>"
+export AT_MGMT_PORT="<%= p('acceptance-tests.rabbitmq_mgmt_port') %>"
+export AT_AMQP_PORT="<%= p('acceptance-tests.rabbitmq_amqp_port') %>"
+export AT_TLS_ENABLED="<%= p('acceptance-tests.tls.enabled') %>"
+export AT_MGMT_TLS_ENABLED="<%= p('acceptance-tests.management_tls.enabled') %>"
+export AT_TEST_VHOST="<%= p('acceptance-tests.test_vhost') %>"
+# Space-separated list of enabled plugins (empty string when none).
+export AT_ENABLED_PLUGINS="<%= p('acceptance-tests.enabled_plugins').join(' ') %>"
+
+# Write certs to temp files so curl/openssl can reference them by path.
+AT_TMPDIR="$(mktemp -d /tmp/acceptance-tests.XXXXXX)"
+export AT_TMPDIR
+trap 'rm -rf "${AT_TMPDIR}"' EXIT
+
+<% if p('acceptance-tests.tls.cacert', '') != '' %>
+cat > "${AT_TMPDIR}/tls_cacert.pem" <<'CACERT_EOF'
+<%= p('acceptance-tests.tls.cacert') %>
+CACERT_EOF
+export AT_TLS_CACERT="${AT_TMPDIR}/tls_cacert.pem"
+<% else %>
+export AT_TLS_CACERT=""
+<% end %>
+
+<% if p('acceptance-tests.management_tls.cacert', '') != '' %>
+cat > "${AT_TMPDIR}/mgmt_cacert.pem" <<'MGMT_CACERT_EOF'
+<%= p('acceptance-tests.management_tls.cacert') %>
+MGMT_CACERT_EOF
+export AT_MGMT_TLS_CACERT="${AT_TMPDIR}/mgmt_cacert.pem"
+<% else %>
+export AT_MGMT_TLS_CACERT=""
+<% end %>
+
+# -----------------------------------------------------------------------
+# Source check libraries.
+# -----------------------------------------------------------------------
+JOB_DIR="/var/vcap/jobs/acceptance-tests"
+# shellcheck source=/dev/null
+source "${JOB_DIR}/lib/amqp_checks.bash"
+# shellcheck source=/dev/null
+source "${JOB_DIR}/lib/mgmt_checks.bash"
+# shellcheck source=/dev/null
+source "${JOB_DIR}/lib/cluster_checks.bash"
+# shellcheck source=/dev/null
+source "${JOB_DIR}/lib/haproxy_checks.bash"
+# shellcheck source=/dev/null
+source "${JOB_DIR}/lib/plugin_checks.bash"
+
+# -----------------------------------------------------------------------
+# Shared pass/fail accounting (libs append to these via at_pass/at_fail).
+# -----------------------------------------------------------------------
+AT_PASS_COUNT=0
+AT_FAIL_COUNT=0
+export AT_PASS_COUNT AT_FAIL_COUNT
+
+at_pass() {
+  local name="$1"
+  AT_PASS_COUNT=$(( AT_PASS_COUNT + 1 ))
+  echo "[PASS] ${name}"
+}
+
+at_fail() {
+  local name="$1"
+  local reason="${2:-}"
+  AT_FAIL_COUNT=$(( AT_FAIL_COUNT + 1 ))
+  echo "[FAIL] ${name}${reason:+: ${reason}}"
+}
+
+export -f at_pass at_fail
+
+# -----------------------------------------------------------------------
+# Run check groups.
+# -----------------------------------------------------------------------
+echo "=== acceptance-tests: AMQP/AMQPS checks ==="
+run_amqp_checks
+
+echo ""
+echo "=== acceptance-tests: Management API CRUD checks ==="
+run_mgmt_checks
+
+echo ""
+echo "=== acceptance-tests: Cluster health checks ==="
+run_cluster_checks
+
+echo ""
+echo "=== acceptance-tests: HAProxy LB checks ==="
+run_haproxy_checks
+
+echo ""
+echo "=== acceptance-tests: Plugin interface checks ==="
+run_plugin_checks
+
+# -----------------------------------------------------------------------
+# Summary.
+# -----------------------------------------------------------------------
+TOTAL=$(( AT_PASS_COUNT + AT_FAIL_COUNT ))
+echo ""
+echo "========================================"
+echo "acceptance-tests summary: ${AT_PASS_COUNT}/${TOTAL} checks passed"
+if [[ "${AT_FAIL_COUNT}" -gt 0 ]]; then
+  echo "RESULT: FAILED (${AT_FAIL_COUNT} failure(s))"
+else
+  echo "RESULT: PASSED"
+fi
+echo "========================================"
+
+exit "${AT_FAIL_COUNT}"

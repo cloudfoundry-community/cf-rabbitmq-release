@@ -1,0 +1,2 @@
+# smoke-tests has no long-running process; it runs as a post-deploy hook only.
+# bpm.yml is present for any bpm-run invocation path, but monit does not manage this job.
