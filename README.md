@@ -1,82 +1,172 @@
-# Cloud Foundry RabbitMQ Service
+# Cloud Foundry RabbitMQ Release
 
-This repository contains the release for RabbitMQ for Cloud Foundry.
-It is deployable by BOSH in the [usual way](https://bosh.io/docs/deploying.html).
+> **Community-maintained continuation.** This repository is the community-maintained
+> continuation of [pivotal-cf/cf-rabbitmq-release](https://github.com/pivotal-cf/cf-rabbitmq-release),
+> which is no longer maintained. The canonical home is
+> [cloudfoundry-community/cf-rabbitmq-release](https://github.com/cloudfoundry-community/cf-rabbitmq-release).
 
-This release is now using BOSH v2 [job links](https://bosh.io/docs/links.html) and [cloud config](https://bosh.io/docs/cloud-config.html) and requires at least BOSH Director v255.5
+This release packages RabbitMQ for Cloud Foundry and is deployable by BOSH in the
+[usual way](https://bosh.io/docs/deploying.html). It uses BOSH v2
+[job links](https://bosh.io/docs/links.html) and
+[cloud config](https://bosh.io/docs/cloud-config.html), and requires at least
+BOSH Director v255.5.
+
+## Current Versions
+
+| Component | Version | Notes |
+|-----------|---------|-------|
+| RabbitMQ | 4.2.6 (default), 3.13.7 | Selected via `rabbitmq-server.version` property |
+| Erlang | 27.3.4.13 (default), 26.2.5.21 | Selected via `rabbitmq-server.erlang_major_version` property |
+| Go | 1.26.4 | Used by rabbitmq-admin and rabbitmq-upgrade-preparation tools |
+| HAProxy | 3.4.0 | |
+
+**Version pairing:** Erlang 27 pairs with RabbitMQ 4.2 (both default). Erlang 26 pairs
+with RabbitMQ 3.13 for the intermediate upgrade hop. Set both properties together when
+pinning to 3.13:
+
+```yaml
+properties:
+  rabbitmq-server:
+    version: "3.13"
+    erlang_major_version: 26
+    default_queue_type: classic  # retain classic queues during migration window
+```
+
+## Process Supervision
+
+Both `rabbitmq-server` and `rabbitmq-haproxy` jobs run under
+[bpm](https://github.com/cloudfoundry/bpm-release). The monit unit starts and stops
+bpm, which in turn manages the actual process. Lifecycle hooks (pre-start, post-start,
+drain) run as bpm hooks or stand-alone scripts.
+
+## Blobs and Blobstore
+
+The release requires large binary blobs (Erlang, RabbitMQ, Go, HAProxy tarballs) stored
+in an S3-compatible blobstore. The legacy Pivotal bucket is no longer available.
+
+**Operator setup:**
+
+1. Configure your own blobstore bucket in `config/final.yml`.
+
+2. Add credentials to `config/private.yml` (not committed; gitignored).
+
+3. Run `make download-blobs` to download upstream sources, repack them to the
+   expected layout, and register them with `bosh add-blob`.
+
+4. Run `make upload-blobs` to push blobs to your blobstore before creating a release.
+
+Run `make` with no arguments to list all build targets. Use `make dev-release`
+(optionally `make dev-release VERSION=x.y.z`) to build a release tarball.
 
 ## Contributing
 
-Even though the default branch is `release`, you should push changes to `main`. [The `release` branch is the default so that bosh.io can find our releases](https://github.com/bosh-io/releases#how-does-boshio-find-my-release).
-
-## Status
-
-Job | Status
---- | ---
-unit tests | [![hush-house.pivotal.io](https://hush-house.pivotal.io/api/v1/teams/pcf-rabbitmq/pipelines/cf-rabbitmq-release/jobs/unit-tests/badge)](https://hush-house.pivotal.io/teams/pcf-rabbitmq/pipelines/cf-rabbitmq-release/jobs/unit-tests)
-integration tests | [![hush-house.pivotal.io](https://hush-house.pivotal.io/api/v1/teams/pcf-rabbitmq/pipelines/cf-rabbitmq-release/jobs/integration-test/badge)](https://hush-house.pivotal.io/teams/pcf-rabbitmq/pipelines/cf-rabbitmq-release/jobs/integration-test)
-
-## Dependencies
-
-- [bundler](http://bundler.io/)
-- [BOSH CLI v2](https://bosh.io/docs/cli-v2.html#install)
-- [BOSH Lite](https://bosh.io/docs/bosh-lite)
-
-
-## Install (locally)
-
-Clone the repository and install dependencies.
-```bash
-$ bundle install
-```
+Push changes to `main`. [The `release` branch is the default so that bosh.io can find
+releases](https://github.com/bosh-io/releases#how-does-boshio-find-my-release) — do
+not push directly to `release`.
 
 ## Deploying
 
-Once you have a [BOSH Lite up and running locally](https://bosh.io/docs/bosh-lite), run `scripts/deploy-to-bosh-lite`.
+With a [BOSH Lite director running locally](https://bosh.io/docs/bosh-lite), run
+`scripts/deploy-to-bosh-lite`.
 
-To deploy the release into BOSH you will need a deployment manifest. You can generate a deployment manifest using the following command:
+To generate a deployment manifest:
+
 ```sh
 bosh interpolate \
   --vars-file=manifests/lite-vars-file.yml \
   manifests/cf-rabbitmq-template.yml
 ```
 
-Alternatively, you can use the `scripts/generate-manifest` in order to generate a vanilla manifest for BOSH lite.
+The `scripts/generate-manifest` script also generates a vanilla manifest for BOSH Lite.
 
-Currently, the release has only been tested to run on manual networks (https://bosh.io/docs/networks/).
+The release has been tested on manual networks (see [BOSH network
+types](https://bosh.io/docs/networks/)).
 
 ## Testing
 
-Run `bundle exec rake --tasks` to list all the test subsets.
+### Smoke Tests (colocated, fail-on-deploy)
+
+The `smoke-tests` job is colocated on the RabbitMQ instance group. It runs automatically
+as a post-deploy hook and fails the deployment if any check does not pass. Smoke tests
+cover:
+
+- AMQP connectivity and basic publish/consume round-trip
+
+- Management HTTP API reachability
+
+- Cluster health (all nodes joined and running)
+
+- HAProxy load-balancer reachability
+
+- Queue declaration and deletion via the management API
+
+### Acceptance Tests (BOSH errand)
+
+The `acceptance-tests` errand runs a full interface validation on demand:
+
+```sh
+bosh run-errand acceptance-tests
+```
+
+Coverage includes:
+
+- AMQP and AMQPS authenticated publish/subscribe
+
+- Management API administrative operations (vhosts, users, permissions, policies, queues)
+
+- Cluster health and node membership
+
+- HAProxy load-balancing across all RabbitMQ nodes
+
+- Optional plugin interfaces (STOMP, MQTT, streams) where enabled
+
+The errand exits with a non-zero code equal to the number of failed checks, so CI can
+treat partial failures as failures.
 
 ### Unit Tests
 
-To run only unit tests locally, run: `scripts/unit-test`.
+```sh
+scripts/unit-test
+```
+
+Run `bundle exec rake --tasks` to list all test subsets. Requires Bundler:
+
+```sh
+bundle install
+```
 
 ### Integration Tests
-Integration tests require this release to be deployed into a BOSH director (see [Deploying section above](#deploying)).
 
-To run integration tests do `scripts/integration-test`.
+Integration tests require the release to be deployed into a BOSH director (see
+[Deploying](#deploying) above):
 
-### Embedded Release Tests
+```sh
+scripts/integration-test
+```
 
-Sometimes testing BOSH releases can lead to writing many tests at the top of
-the test pyramid, which can increase the feedback loop. Also when tests fail
-debugging can be hard given there are many components working together.
+## Upgrading to 4.x
 
-Embedded release tests are jobs that we deploy in a co-located way so that we
-can execute tests within a given deployment, inside a VM. The goal is to pull
-tests down the test pyramid trying to shorten the feedback loop and bring the
-tests closer to the code.
+Upgrading from RabbitMQ 3.x to 4.2 involves a mandatory intermediate stop at 3.13 and
+several breaking changes. Read the [4.x upgrade guide](docs/upgrade-to-4.x.md) before
+changing the `rabbitmq-server.version` property.
 
-To execute embedded release tests you need to co-locate the tests within the
-release being tested and deploy. The deployment should fail if the tests fail.
-The tests we use can be found in the [test release repo](https://github.com/pivotal-cf/cf-rabbitmq-test-release).
+Key breaking changes:
 
-### Bonus
-Back in time [Multitenant Broker Release](https://github.com/pivotal-cf/cf-rabbitmq-multitenant-broker-release/) used to live in the same Github repository as [cf-rabbitmq-release](https://github.com/pivotal-cf/cf-rabbitmq-release), but not anymore. We have split both releases into two different repositories. They do different things and have different lifecyle, which explains our decision to do that.
+- Classic queue mirroring (`ha-mode`/`ha-params`/`ha-sync-mode` policies) is removed in
+  4.0. Migrate to quorum queues before upgrading any node.
 
-A collection of ops-files and vars-files, features from [Bosh 2 CLI](https://bosh.io/docs/cli-int/), can be used to generate manifests. You’ll find a folder called `manifests` in both repositories with a manifest template, some ops-files and example of vars-files. It's not required to have two different deployments for `cf-rabbitmq-release` and `cf-rabbitmq-multitenant-broker-release`. In case you want to colocate both jobs you can leverage [this ops-file](https://github.com/pivotal-cf/cf-rabbitmq-multitenant-broker-release/blob/master/manifests/add-cf-rabbitmq.yml) to colocate them in the same deployment.
+- All feature flags must be enabled on every 3.13 node before any node is upgraded to
+  4.2.
 
-[More information about bosh interpolate](https://bosh.io/docs/cli-int/).
+- Khepri is the default metadata store on new 4.2 clusters. A 3.13 cluster that already
+  enabled Khepri cannot be upgraded in place — use blue-green deployment instead.
 
+See [docs/upgrade-to-4.x.md](docs/upgrade-to-4.x.md) for the full procedure.
+
+## Dependencies
+
+- [Bundler](http://bundler.io/)
+
+- [BOSH CLI v2](https://bosh.io/docs/cli-v2.html#install)
+
+- [BOSH Lite](https://bosh.io/docs/bosh-lite) (for local development)
