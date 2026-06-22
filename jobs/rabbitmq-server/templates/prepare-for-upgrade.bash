@@ -16,8 +16,8 @@ _run_rabbitmq_upgrade_preparation_on_every_node() {
 
   local remote_nodes remote_node new_rabbitmq_version new_erlang_version rmq_server_package
   rmq_server_package="$1"
-  erlang_package="$1"
-  remote_nodes=($(cat /var/vcap/data/upgrade_preparation_nodes))
+  erlang_package="$2"
+  remote_nodes=($(cat /var/vcap/data/rabbitmq-server/upgrade_preparation_nodes))
   new_rabbitmq_version="$(cat "$rmq_server_package/rmq_version")"
   new_erlang_version="$(cat "$erlang_package/erlang_version")"
 

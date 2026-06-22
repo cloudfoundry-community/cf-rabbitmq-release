@@ -1,0 +1,18 @@
+---
+processes:
+  - name: rabbitmq-haproxy
+    executable: /var/vcap/packages/haproxy/bin/haproxy
+    args:
+      - "-f"
+      - "/var/vcap/jobs/rabbitmq-haproxy/haproxy.config"
+      - "-W"
+      - "-db"
+    env:
+      PATH: "/var/vcap/packages/haproxy/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    ephemeral_disk: true
+    additional_volumes:
+      - path: /var/vcap/sys/log/rabbitmq-haproxy
+        writable: true
+      - path: /var/vcap/sys/run/rabbitmq-haproxy
+        writable: true
+    shutdown_signal: TERM

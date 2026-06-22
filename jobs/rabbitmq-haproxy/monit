@@ -1,5 +1,5 @@
 check process rabbitmq-haproxy
-  with pidfile /var/vcap/sys/run/rabbitmq-haproxy/pid
-  start program "/var/vcap/jobs/rabbitmq-haproxy/bin/rabbitmq-haproxy.init start"
-  stop program "/var/vcap/jobs/rabbitmq-haproxy/bin/rabbitmq-haproxy.init stop"
+  with pidfile /var/vcap/sys/run/bpm/rabbitmq-haproxy/rabbitmq-haproxy.pid
+  start program "/var/vcap/jobs/bpm/bin/bpm start rabbitmq-haproxy"
+  stop program "/var/vcap/jobs/bpm/bin/bpm stop rabbitmq-haproxy"
   group vcap

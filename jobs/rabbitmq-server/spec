@@ -2,18 +2,18 @@
 ---
 name: rabbitmq-server
 packages:
-- erlang-25
 - erlang-26
-- rabbitmq-server-3.11
-- rabbitmq-server-3.12
+- erlang-27
+- rabbitmq-server-3.13
+- rabbitmq-server-4.2
 - rabbitmq-common
 - rabbitmq-upgrade-preparation
 - rabbitmq-admin
 
 properties:
   rabbitmq-server.version:
-    description: "Version of RabbitMQ to use"
-    default: "3.12"
+    description: "Version of RabbitMQ to use. Selectable: '3.13' (pairs with erlang_major_version 26) or '4.2' (pairs with erlang_major_version 27)."
+    default: "4.2"
 
   rabbitmq-server.ssl.enabled:
     default: false
@@ -90,8 +90,8 @@ properties:
     default: "W10u" # base64 encoding of '[].'
 
   rabbitmq-server.erlang_major_version:
-    description: "Major version of Erlang to use on RabbitMQ instances in this deployment"
-    default: 25
+    description: "Major version of Erlang to use on RabbitMQ instances in this deployment. Use 26 when rabbitmq-server.version is '3.13'; use 27 (default) when rabbitmq-server.version is '4.2'."
+    default: 27
   rabbitmq-server.cookie:
     description: "Erlang cookie used by RabbitMQ nodes and rabbitmqctl. You should set this to a secure password"
 
@@ -139,7 +139,15 @@ properties:
     description: "Deprecated. Do not use this property. Use rabbitmq-server.oauth.provider_url instead."
 
   rabbitmq-server.check_queue_sync:
-    description: "If true, waits for quorum and mirror queues to sync before stopping the node"
+    description: "If true, waits for quorum queues to sync before stopping the node. Classic mirroring was removed in RabbitMQ 4.x; this flag applies only to quorum queues on 4.x clusters."
+    default: false
+
+  rabbitmq-server.default_queue_type:
+    description: "Default queue type for queues declared without an explicit type. quorum is recommended on 4.x; classic is still valid."
+    default: "quorum"
+
+  rabbitmq-server.khepri.enabled:
+    description: "Enable the khepri_db feature flag after a full-cluster upgrade to 4.x. New 4.2 clusters enable Khepri automatically; existing clusters upgraded from 3.13 opt in via this flag."
     default: false
 
   rabbitmq-server.cluster_name:
@@ -190,14 +198,12 @@ templates:
   drain.bash:                               bin/drain
   pre-stop.bash.erb:                        bin/pre-stop
   env.erb:                                  bin/env
-  kill-with-fire.bash:                      bin/kill-with-fire
   node-check.bash.erb:                      bin/node-check
   plugins.sh.erb:                           bin/plugins.sh
   post-start.bash:                          bin/post-start
   post-deploy.bash:                         bin/post-deploy
   enable-feature-flags.bash:                bin/enable-feature-flags
   pre-start.bash:                           bin/pre-start
-  rabbitmq-server.init.bash:                bin/rabbitmq-server.init
   setup.bash:                               bin/setup.sh
   cacert.pem.erb:                           etc/cacert.pem
   cert.pem.erb:                             etc/cert.pem
@@ -215,6 +221,8 @@ templates:
   indicators.yml.erb:                       config/indicators.yml
   prom_scraper_config.yml.erb:              config/prom_scraper_config.yml
   prom_scraper_detailed_config.yml.erb:     config/prom_scraper_detailed_config.yml
+  bpm.yml.erb:                              config/bpm.yml
+  bpm-pre-start.bash.erb:                  bin/bpm-pre-start
   config-files/advanced.config.erb:         etc/advanced.config
   config-files/inter_node_tls.config.erb:   etc/inter_node_tls.config
   config-files/10-clusterDefaults.conf.erb: etc/conf.d/10-clusterDefaults.conf

@@ -1,5 +1,5 @@
 check process rabbitmq-server
-  with pidfile "/var/vcap/sys/run/rabbitmq-server/pid"
-  start program "/var/vcap/jobs/rabbitmq-server/bin/rabbitmq-server.init"
-  stop program "/var/vcap/jobs/rabbitmq-server/bin/kill-with-fire /var/vcap/sys/run/rabbitmq-server/pid"
+  with pidfile /var/vcap/sys/run/bpm/rabbitmq-server/rabbitmq-server.pid
+  start program "/var/vcap/jobs/bpm/bin/bpm start rabbitmq-server"
+  stop program "/var/vcap/jobs/bpm/bin/bpm stop rabbitmq-server"
   group vcap

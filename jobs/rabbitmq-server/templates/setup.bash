@@ -23,7 +23,7 @@ RABBITMQ_MNESIA_BASE="$HOME_DIR/mnesia"
 RABBITMQ_MNESIA_DIR="$RABBITMQ_MNESIA_BASE/db"
 RABBITMQ_PLUGINS_EXPAND_DIR="$RABBITMQ_MNESIA_BASE/db-plugins-expand"
 RABBITMQ_BOOT_MODULE="RABBITMQ_BOOT_MODULE=rabbit"
-UPGRADE_PREPARATION_NODES_FILE="/var/vcap/data/upgrade_preparation_nodes"
+UPGRADE_PREPARATION_NODES_FILE="/var/vcap/data/rabbitmq-server/upgrade_preparation_nodes"
 VCAP_HOME=${VCAP_HOME:-${HOME}}
 VCAP_USER=${VCAP_USER:-vcap}
 VCAP_GROUP=${VCAP_GROUP:-vcap}
@@ -126,7 +126,12 @@ create_erlang_cookie() {
   echo -n "$erlang_cookie" > "$dir/.erlang.cookie"
   chown "$user":"$group" "$dir/.erlang.cookie"
   chmod 0400 "$dir/.erlang.cookie"
-  cp -a "$dir/.erlang.cookie" "$home"
+  # Copy to the user home only when it is a distinct location. Under bpm the
+  # server HOME is the same as $dir, so a copy onto itself would fail (cp exits
+  # non-zero on identical src/dest) and abort the pre_start hook.
+  if ! [[ "$dir/.erlang.cookie" -ef "$home/.erlang.cookie" ]]; then
+    cp -a "$dir/.erlang.cookie" "$home/.erlang.cookie"
+  fi
 }
 
 # shellcheck disable=SC2128

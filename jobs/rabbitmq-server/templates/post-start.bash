@@ -9,7 +9,7 @@ export LC_ALL="en_US.UTF-8"
 
 RMQ_SERVER_PACKAGE=/var/vcap/packages/rabbitmq-server
 RMQ_CTL=${RMQ_SERVER_PACKAGE}/bin/rabbitmqctl
-PID_FILE=/var/vcap/sys/run/rabbitmq-server/pid
+PID_FILE=/var/vcap/sys/run/bpm/rabbitmq-server/rabbitmq-server.pid
 HOME_DIR=/var/vcap/store/rabbitmq
 OPERATOR_USERNAME_FILE="${HOME_DIR}/operator_administrator.username"
 BROKER_USERNAME_FILE="${HOME_DIR}/broker_administrator.username"
@@ -21,10 +21,6 @@ test -x "${RMQ_CTL}"
 
 write_log() {
   echo "$(date -u +"%Y-%m-%dT%H:%M:%SZ"): $*"
-}
-
-remove_pid() {
-    rm -f "${PID_FILE}"
 }
 
 delete_guest() {
@@ -118,7 +114,7 @@ case "$ret_val_wait" in
     if ! /var/vcap/jobs/rabbitmq-server/bin/node-check "post-start"
     then
       write_log "RabbitMQ node is not healthy"
-      echo 0 > "$PID_FILE"
+      # bpm owns the pidfile; signal failure via exit code only.
       exit 1
     fi
 
@@ -129,7 +125,6 @@ case "$ret_val_wait" in
     if ! /var/vcap/jobs/rabbitmq-server/bin/cluster-check "post-start"
     then
       write_log "RabbitMQ cluster is not healthy"
-      remove_pid
       exit 1
     fi
 
@@ -137,7 +132,6 @@ case "$ret_val_wait" in
     ;;
   *)
     write_log "RabbitMQ application failed to start while waiting for cluster to form"
-    remove_pid
     exit 1
     ;;
 esac

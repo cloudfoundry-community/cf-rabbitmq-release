@@ -11,7 +11,7 @@ properties:
     description: "The haproxy_syslog.conf file will not be configured (can be used if you configure syslog-release)"
 
 templates:
-  rabbitmq-haproxy.init.erb:  bin/rabbitmq-haproxy.init
+  bpm.yml.erb:                config/bpm.yml
   haproxy.config.erb:         haproxy.config
   known-packages.bash:        bin/known-packages.bash
   pre-start.bash.erb:         bin/pre-start

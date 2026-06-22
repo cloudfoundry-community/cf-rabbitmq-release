@@ -1,0 +1,26 @@
+---
+processes:
+  - name: rabbitmq-server
+    executable: /var/vcap/packages/rabbitmq-server/bin/rabbitmq-server
+    env:
+      LANGUAGE: "en_US.UTF-8"
+      LANG: "en_US.UTF-8"
+      LC_ALL: "en_US.UTF-8"
+      PATH: "/var/vcap/packages/rabbitmq-server/bin:/var/vcap/packages/erlang/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+      RABBITMQ_CONF_ENV_FILE: "/var/vcap/store/rabbitmq/etc/rabbitmq/rabbitmq-env.conf"
+      RABBITMQ_LOG_BASE: "/var/vcap/sys/log/rabbitmq-server"
+      RABBITMQ_MNESIA_BASE: "/var/vcap/store/rabbitmq/mnesia"
+      RABBITMQ_PID_FILE: "/var/vcap/sys/run/bpm/rabbitmq-server/rabbitmq-server.pid"
+      HOME: "/var/vcap/store/rabbitmq"
+    persistent_disk: true
+    ephemeral_disk: true
+    additional_volumes:
+      - path: /var/vcap/sys/log/rabbitmq-server
+        writable: true
+      - path: /var/vcap/sys/run/rabbitmq-server
+        writable: true
+    limits:
+      open_files: <%= p('rabbitmq-server.fd_limit') %>
+    hooks:
+      pre_start: /var/vcap/jobs/rabbitmq-server/bin/bpm-pre-start
+    shutdown_signal: TERM

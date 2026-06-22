@@ -37,8 +37,8 @@ main() {
 
   local rmq_server_package
   rmq_server_package=$(configure_rmq_version)
+  configure_erlang_version
   run_rabbitmq_upgrade_preparation_shutdown_cluster_if_cookie_changed "$ERLANG_COOKIE" "${HOME_DIR}/.erlang.cookie" "$RABBITMQ_NODES_STRING" "$rmq_server_package"
-  setup_erl_inetrc
   add_env_to_global_shell_profile
   ${JOB_DIR}/bin/plugins.sh
   write_log "pre-start script completed"
@@ -78,26 +78,6 @@ configure_erlang_version() {
   echo "/var/vcap/packages/erlang"
 }
 
-setup_erl_inetrc() {
-  . /var/vcap/jobs/rabbitmq-server/lib/rabbitmq-config-vars.bash
-
-  configure_rmq_version
-  configure_erlang_version
-
-  # Unfortunate tight coupling. Beware.
-  # We need this for CONF_ENV_FILE, HOME, ERL_INETRC, and for MNESIA_BASE
-  . /var/vcap/packages/rabbitmq-server/privbin/rabbitmq-defaults
-
-  # 1. Write out our new erl_inetrc file. We do this to avoid modifying
-  #    /etc/hosts.
-  #    See http://erlang.org/doc/apps/erts/inet_cfg.html for more info.
-  DIR=$(mktemp -d)
-  trap "rm -rf ${DIR}" EXIT
-
-  printf "%s{lookup, [file, native]}.\n" "$ERL_INETRC_HOSTS" >> "$DIR/erl_inetrc"
-  cp "$DIR/erl_inetrc" "$ERL_INETRC"
-  mkdir -p "$(dirname "$CONF_ENV_FILE")"
-}
 
 add_env_to_global_shell_profile() {
   ln -sf "$JOB_DIR/bin/env" "/etc/profile.d/rabbitmq-server-env.sh"

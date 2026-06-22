@@ -8,7 +8,7 @@
     timeouts = link('rabbitmq-server').p('rabbitmq-server.timeouts', []).to_a
 %>
 global
-	daemon
+	# No 'daemon' directive: haproxy runs in foreground (-W -db) under bpm.
 	user vcap
 	group vcap
 	maxconn 64000

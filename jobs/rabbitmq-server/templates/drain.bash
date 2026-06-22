@@ -4,7 +4,9 @@
 
 export PATH=/var/vcap/jobs/rabbitmq-server/bin:/var/vcap/packages/erlang/bin:/var/vcap/packages/rabbitmq-server/bin:$PATH
 
-ERLANG_PID_FILE=/var/vcap/sys/run/rabbitmq-server/pid
+# RabbitMQ runs under bpm; its pidfile (RABBITMQ_PID_FILE in config/bpm.yml) is
+# the bpm-managed path. rabbitmqctl stop waits on this file being removed.
+ERLANG_PID_FILE=/var/vcap/sys/run/bpm/rabbitmq-server/rabbitmq-server.pid
 
 LOG_DIR=/var/vcap/sys/log/rabbitmq-server
 SHUTDOWN_LOG="$LOG_DIR"/shutdown_stdout.log
@@ -22,7 +24,8 @@ main() {
     stop_erlang_vm_and_rabbitmq_app
     write_log "Checking RabbitMQ node is stopped ..."
     rabbitmq_node_is_stopped
-    rm -f "$ERLANG_PID_FILE"
+    # Do not rm the bpm-managed pidfile here; bpm owns its lifecycle and
+    # rabbitmqctl stop already removes it on a clean shutdown.
     write_log "RabbitMQ node stopped successfully."
   fi
 
