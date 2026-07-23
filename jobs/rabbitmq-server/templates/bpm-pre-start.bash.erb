@@ -53,6 +53,13 @@ ensure_dirs() {
   mkdir -p "${HOME_DIR}/etc/rabbitmq"
   mkdir -p "${HOME_DIR}/mnesia"
   mkdir -p "${EPHEMERAL_DIR}"
+
+  # This bpm pre_start hook runs as root, but the rabbitmq-server process runs
+  # as ${VCAP_USER}. Any persistent dir created here therefore ends up root
+  # owned, and on a fresh node the vcap process cannot create its Ra/mnesia
+  # data subdirectories under it ("Ra could not create its data directory").
+  # Hand the persistent home and ephemeral dir to the process user.
+  chown -R "${VCAP_USER}:${VCAP_GROUP}" "${HOME_DIR}" "${EPHEMERAL_DIR}"
 }
 
 write_env_conf() {
