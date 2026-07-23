@@ -3,9 +3,12 @@
 set -eo pipefail
 [ -z "$DEBUG" ] || set -x
 
-export LANGUAGE="en_US.UTF-8"
-export LANG="en_US.UTF-8"
-export LC_ALL="en_US.UTF-8"
+# C.UTF-8 is always present on Ubuntu stemcells; en_US.UTF-8 is not generated.
+export LANGUAGE="C.UTF-8"
+export LANG="C.UTF-8"
+export LC_ALL="C.UTF-8"
+export ELIXIR_ERL_OPTIONS="${ELIXIR_ERL_OPTIONS:-+fnu}"
+export RABBITMQ_CTL_ERL_ARGS="${RABBITMQ_CTL_ERL_ARGS:-+fnu}"
 export PATH=/var/vcap/packages/erlang/bin:/var/vcap/packages/rabbitmq-server/bin:$PATH
 
 # RMQ_SERVER_VERSION is required to version-gate deprecated subcommands.

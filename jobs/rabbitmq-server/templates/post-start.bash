@@ -3,9 +3,14 @@
 [ -z "$DEBUG" ] || set -x
 
 export PATH=/var/vcap/packages/erlang/bin:$PATH
-export LANGUAGE="en_US.UTF-8"
-export LANG="en_US.UTF-8"
-export LC_ALL="en_US.UTF-8"
+# C.UTF-8 is always present on Ubuntu stemcells; en_US.UTF-8 is not generated
+# and silently falls back to latin1, which makes the RabbitMQ 4.x CLIs print a
+# "native name encoding of latin1" warning onto stdout and corrupts parsed output.
+export LANGUAGE="C.UTF-8"
+export LANG="C.UTF-8"
+export LC_ALL="C.UTF-8"
+export ELIXIR_ERL_OPTIONS="${ELIXIR_ERL_OPTIONS:-+fnu}"
+export RABBITMQ_CTL_ERL_ARGS="${RABBITMQ_CTL_ERL_ARGS:-+fnu}"
 
 RMQ_SERVER_PACKAGE=/var/vcap/packages/rabbitmq-server
 RMQ_CTL=${RMQ_SERVER_PACKAGE}/bin/rabbitmqctl
@@ -99,8 +104,13 @@ wait_for_rabbitmq_application_to_start() {
 
   write_log "Wait for RabbitMQ node startup..."
 
+  # Under bpm the pid file lives in a root-owned 0700 dir that this post-start
+  # (running as vcap, outside the bpm container) cannot read, so `rabbitmqctl
+  # wait <pidfile>` fails with {:could_not_read_pid, :eacces}. await_startup
+  # blocks until the local node has finished booting without needing the pid
+  # file, which is the correct check here.
   set +e
-  "${RMQ_CTL}" wait "${PID_FILE}"
+  "${RMQ_CTL}" await_startup
   retval="$?"
   set -e
   return $retval

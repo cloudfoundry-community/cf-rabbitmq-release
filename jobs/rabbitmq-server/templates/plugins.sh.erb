@@ -12,15 +12,31 @@ write_log() {
   fi
   PATH=$RABBITMQ_HOME/bin:$ERLANG_HOME/bin:/var/vcap/packages/ruby/bin:$PATH
 
+  # RabbitMQ 4.x CLIs are Elixir/escript based and emit
+  #   "warning: the VM is running with native name encoding of latin1 ..."
+  # to stdout unless the Erlang VM is told to use unicode filename encoding.
+  # That warning line pollutes the `rabbitmq-plugins list -m` output consumed
+  # below, so force a UTF-8 locale and unicode filename mode.
+  export LANG="${LANG:-C.UTF-8}"
+  export LC_ALL="${LC_ALL:-C.UTF-8}"
+  export ELIXIR_ERL_OPTIONS="${ELIXIR_ERL_OPTIONS:-+fnu}"
+  export RABBITMQ_CTL_ERL_ARGS="${RABBITMQ_CTL_ERL_ARGS:-+fnu}"
+
   # This is shorthand to disable all plugins
   $RABBITMQ_PLUGINS set --offline
 
   <% if_p("rabbitmq-server.plugins") do |plugins| %>
+    # Installed plugins, one per line. Keep only valid plugin-name tokens
+    # (defensive against stray VM/locale warnings) and sort so `comm` — which
+    # requires sorted input — cannot bail out with a non-zero exit.
+    installed_plugins="$($RABBITMQ_PLUGINS list -m 2>/dev/null | grep -E '^[a-z0-9_]+$' | sort -u)"
+    desired_plugins="$(echo -e "<%= plugins.sort.join("\\n") %>" | grep -E '^[a-z0-9_]+$' | sort -u)"
+
     # This gets a list of plugins from RabbitMQ and removes any invalid ones from the plugins_list
-    plugin_list="$(comm -1 -2 <($RABBITMQ_PLUGINS list -m) <(echo -e "<%= plugins.sort.join("\\n") %>"))"
+    plugin_list="$(comm -1 -2 <(echo "$installed_plugins") <(echo "$desired_plugins"))"
     $RABBITMQ_PLUGINS --offline enable $plugin_list
 
-    bad_plugin_list="$(comm -1 -3 <($RABBITMQ_PLUGINS list -m) <(echo -e "<%= plugins.sort.join("\\n") %>"))"
+    bad_plugin_list="$(comm -1 -3 <(echo "$installed_plugins") <(echo "$desired_plugins"))"
     for bad_plugin in $bad_plugin_list; do
       write_log "Ignoring unrecognised plugin: ${bad_plugin}"
     done

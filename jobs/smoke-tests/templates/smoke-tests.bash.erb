@@ -47,7 +47,7 @@ CACERT_FILE=""
 # Always test the colocated node.
 RMQ_HOST="127.0.0.1"
 
-RMQ_DIAGNOSTICS="/var/vcap/packages/rabbitmq-server/privbin/rabbitmq-diagnostics"
+BASE_URL="${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}"
 
 # ---------------------------------------------------------------------------
 # Check runner
@@ -81,37 +81,44 @@ mgmt_curl() {
 }
 
 # ---------------------------------------------------------------------------
-# S1: Node health — rabbitmq-diagnostics check_running
+# Management HTTP health-check helper.
+# The /api/health/checks/* endpoints return HTTP 200 {"status":"ok"} when
+# healthy and HTTP 503 otherwise; mgmt_curl uses -f so a non-2xx status makes
+# curl exit non-zero. Using the HTTP API keeps the smoke tests free of any
+# dependency on the erlang runtime (escript), the erlang cookie, or the node's
+# rabbit@<md5(ip)> nodename — none of which are available to this job.
 # ---------------------------------------------------------------------------
-s1_node_health() {
-  "${RMQ_DIAGNOSTICS}" -q check_running
-}
-
-# ---------------------------------------------------------------------------
-# S2: AMQP listener presence — diagnostics listeners output includes expected port
-# ---------------------------------------------------------------------------
-s2_listeners() {
-  local listeners
-  listeners=$("${RMQ_DIAGNOSTICS}" listeners 2>&1)
-  local rc=$?
+health_check() {
+  local path="$1"
+  local body rc
+  body=$(mgmt_curl "${BASE_URL}${path}" 2>&1)
+  rc=$?
   if [[ ${rc} -ne 0 ]]; then
-    echo "${listeners}"
-    return ${rc}
-  fi
-  # Output contains lines like "Interface: [::], port: 5672, ..."
-  if echo "${listeners}" | grep -qF "port: ${AMQP_CHECK_PORT}"; then
-    return 0
-  else
-    echo "port ${AMQP_CHECK_PORT} not found in listeners output: ${listeners}"
+    echo "health check ${path} failed (exit ${rc}): ${body}"
     return 1
   fi
+  return 0
 }
 
 # ---------------------------------------------------------------------------
-# S3: Local alarms — rabbitmq-diagnostics check_local_alarms
+# S1: Node health — node can serve its virtual hosts
+# ---------------------------------------------------------------------------
+s1_node_health() {
+  health_check "/api/health/checks/virtual-hosts"
+}
+
+# ---------------------------------------------------------------------------
+# S2: AMQP listener presence — a listener is bound on the expected port
+# ---------------------------------------------------------------------------
+s2_listeners() {
+  health_check "/api/health/checks/port-listener/${AMQP_CHECK_PORT}"
+}
+
+# ---------------------------------------------------------------------------
+# S3: Local alarms — no resource alarms in effect on this node
 # ---------------------------------------------------------------------------
 s3_local_alarms() {
-  "${RMQ_DIAGNOSTICS}" -q check_local_alarms
+  health_check "/api/health/checks/local-alarms"
 }
 
 # ---------------------------------------------------------------------------
@@ -144,12 +151,20 @@ if data.get('status') != 'ok':
 # ---------------------------------------------------------------------------
 # S5: AMQP round-trip via management HTTP API (version-independent curl path)
 # Steps:
-#   1. PUT  /api/queues/%2F/<queue>        — declare durable quorum queue
+#   1. PUT  /api/queues/%2F/<queue>        — declare durable classic queue
 #   2. POST /api/exchanges/%2F/amq.default/publish — publish one message
 #   3. POST /api/queues/%2F/<queue>/get    — consume + ack one message
 #   4. Assert decoded payload matches sent payload
 #   5. DELETE /api/queues/%2F/<queue>      — cleanup (always)
 # Uses URL-encoded default vhost %2F throughout.
+#
+# A classic (not quorum) queue is used deliberately: this check runs as a
+# post-deploy hook immediately after the rolling update, and a freshly declared
+# quorum queue is not consumable until its Raft leader is elected, which can
+# briefly outlast the retry window and produce false failures. A classic queue
+# is immediately consistent on the colocated node, which is all a publish →
+# consume smoke test needs to prove. Quorum queues are exercised by the
+# acceptance-tests errand.
 # ---------------------------------------------------------------------------
 SMOKE_QUEUE="smoke-test-q-$$"
 SMOKE_PAYLOAD="smoke-test-payload-$$"
@@ -159,11 +174,11 @@ s5_amqp_roundtrip() {
   local vhost="%2F"
   local rc body
 
-  # Step 1: Declare a durable quorum queue.
+  # Step 1: Declare a durable classic queue (immediately consistent locally).
   body=$(mgmt_curl \
     -X PUT \
     -H "Content-Type: application/json" \
-    -d "{\"durable\":true,\"arguments\":{\"x-queue-type\":\"quorum\"}}" \
+    -d "{\"durable\":true,\"arguments\":{\"x-queue-type\":\"classic\"}}" \
     "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" 2>&1)
   rc=$?
   if [[ ${rc} -ne 0 ]]; then
@@ -208,45 +223,56 @@ if not data.get('routed', False):
     return 1
   fi
 
-  # Step 3: Get one message from the queue, auto-ack.
-  body=$(mgmt_curl \
-    -X POST \
-    -H "Content-Type: application/json" \
-    -d '{"count":1,"ackmode":"ack_requeue_false","encoding":"base64"}' \
-    "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}/get" 2>&1)
-  rc=$?
-  if [[ ${rc} -ne 0 ]]; then
-    mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
-    echo "get failed (exit ${rc}): ${body}"
-    return 1
-  fi
-
-  # Step 4: Decode payload and compare — always cleanup first.
-  mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
-
-  local decoded
-  decoded=$(echo "${body}" | python3 - "${SMOKE_PAYLOAD}" <<'PYEOF'
+  # Step 3+4: Poll the queue until the published message is retrievable, then
+  # assert the payload. A quorum queue on a freshly formed cluster needs a brief
+  # moment for its leader to be ready, so the first GET can legitimately return
+  # an empty result; retry rather than assuming the message is immediately
+  # consumable. python exit codes: 0 = matched, 2 = nothing yet (retry),
+  # 1 = decoded but mismatched.
+  # NOTE: the payload JSON is piped into python on stdin, so the program must be
+  # passed with `python3 -c` (a string), NOT `python3 - <<HEREDOC`. A heredoc
+  # redirect would override the pipe, python would read its *program* from the
+  # heredoc, and sys.stdin.read() would return empty — silently discarding the
+  # fetched message.
+  local attempt got_ok=1
+  for attempt in $(seq 1 20); do
+    body=$(mgmt_curl \
+      -X POST \
+      -H "Content-Type: application/json" \
+      -d '{"count":1,"ackmode":"ack_requeue_false","encoding":"base64"}' \
+      "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}/get" 2>&1)
+    rc=$?
+    if [[ ${rc} -eq 0 ]]; then
+      if echo "${body}" | python3 -c "
 import base64, json, sys
 expected = sys.argv[1]
-messages = json.loads(sys.stdin.read())
+raw_in = sys.stdin.read().strip()
+if not raw_in:
+    sys.exit(2)
+messages = json.loads(raw_in)
 if not messages:
-    print("no messages returned", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(2)
 msg = messages[0]
-enc = msg.get("payload_encoding", "string")
-raw = msg.get("payload", "")
-if enc == "base64":
-    got = base64.b64decode(raw).decode()
-else:
-    got = raw
+enc = msg.get('payload_encoding', 'string')
+raw = msg.get('payload', '')
+got = base64.b64decode(raw).decode() if enc == 'base64' else raw
 if got != expected:
-    print("payload mismatch: got {!r}, expected {!r}".format(got, expected), file=sys.stderr)
+    print('payload mismatch: got {!r}, expected {!r}'.format(got, expected), file=sys.stderr)
     sys.exit(1)
-PYEOF
-)
-  rc=$?
-  if [[ ${rc} -ne 0 ]]; then
-    echo "payload assertion failed: ${decoded}"
+" "${SMOKE_PAYLOAD}"
+      then
+        got_ok=0
+        break
+      fi
+    fi
+    sleep 0.5
+  done
+
+  # Cleanup regardless of outcome.
+  mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
+
+  if [[ ${got_ok} -ne 0 ]]; then
+    echo "payload assertion failed after retries; last response: ${body}"
     return 1
   fi
 
