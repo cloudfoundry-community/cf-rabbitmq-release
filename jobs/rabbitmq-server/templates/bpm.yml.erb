@@ -3,9 +3,11 @@ processes:
   - name: rabbitmq-server
     executable: /var/vcap/packages/rabbitmq-server/bin/rabbitmq-server
     env:
-      LANGUAGE: "en_US.UTF-8"
-      LANG: "en_US.UTF-8"
-      LC_ALL: "en_US.UTF-8"
+      LANGUAGE: "C.UTF-8"
+      LANG: "C.UTF-8"
+      LC_ALL: "C.UTF-8"
+      ELIXIR_ERL_OPTIONS: "+fnu"
+      RABBITMQ_CTL_ERL_ARGS: "+fnu"
       PATH: "/var/vcap/packages/rabbitmq-server/bin:/var/vcap/packages/erlang/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
       RABBITMQ_CONF_ENV_FILE: "/var/vcap/store/rabbitmq/etc/rabbitmq/rabbitmq-env.conf"
       RABBITMQ_LOG_BASE: "/var/vcap/sys/log/rabbitmq-server"

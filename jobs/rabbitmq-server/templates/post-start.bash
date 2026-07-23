@@ -3,9 +3,14 @@
 [ -z "$DEBUG" ] || set -x
 
 export PATH=/var/vcap/packages/erlang/bin:$PATH
-export LANGUAGE="en_US.UTF-8"
-export LANG="en_US.UTF-8"
-export LC_ALL="en_US.UTF-8"
+# C.UTF-8 is always present on Ubuntu stemcells; en_US.UTF-8 is not generated
+# and silently falls back to latin1, which makes the RabbitMQ 4.x CLIs print a
+# "native name encoding of latin1" warning onto stdout and corrupts parsed output.
+export LANGUAGE="C.UTF-8"
+export LANG="C.UTF-8"
+export LC_ALL="C.UTF-8"
+export ELIXIR_ERL_OPTIONS="${ELIXIR_ERL_OPTIONS:-+fnu}"
+export RABBITMQ_CTL_ERL_ARGS="${RABBITMQ_CTL_ERL_ARGS:-+fnu}"
 
 RMQ_SERVER_PACKAGE=/var/vcap/packages/rabbitmq-server
 RMQ_CTL=${RMQ_SERVER_PACKAGE}/bin/rabbitmqctl

@@ -15,6 +15,16 @@ SHUTDOWN_LOG="${INIT_LOG_DIR}"/shutdown_stdout.log
 SHUTDOWN_ERR_LOG="${INIT_LOG_DIR}"/shutdown_stderr.log
 USER=vcap
 
+# C.UTF-8 is always present on Ubuntu stemcells; en_US.UTF-8 is not generated
+# and falls back to latin1, making the RabbitMQ 4.x (Elixir) CLIs emit a
+# "native name encoding of latin1" warning onto stdout that corrupts parsed
+# command output (e.g. the plugin list consumed by plugins.sh).
+export LANGUAGE="C.UTF-8"
+export LANG="C.UTF-8"
+export LC_ALL="C.UTF-8"
+export ELIXIR_ERL_OPTIONS="${ELIXIR_ERL_OPTIONS:-+fnu}"
+export RABBITMQ_CTL_ERL_ARGS="${RABBITMQ_CTL_ERL_ARGS:-+fnu}"
+
 source /var/vcap/packages/rabbitmq-common/ensure_dir_with_permissions
 
 main() {
