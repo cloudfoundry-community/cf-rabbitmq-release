@@ -17,6 +17,14 @@ processes:
     persistent_disk: true
     ephemeral_disk: true
     additional_volumes:
+      # RabbitMQ's HOME/MNESIA base is /var/vcap/store/rabbitmq (RABBITMQ_HOME),
+      # but bpm only bind-mounts the persistent disk at /var/vcap/store/<job>
+      # (/var/vcap/store/rabbitmq-server) by default, so the server's
+      # `cd $RABBITMQ_HOME` fails inside the container. Mount the real home as a
+      # writable, persistent-disk-backed volume (paths under /var/vcap/store are
+      # created on the persistent disk).
+      - path: /var/vcap/store/rabbitmq
+        writable: true
       - path: /var/vcap/sys/log/rabbitmq-server
         writable: true
       - path: /var/vcap/sys/run/rabbitmq-server
