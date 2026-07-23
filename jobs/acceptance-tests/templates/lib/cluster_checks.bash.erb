@@ -1,136 +1,125 @@
 #!/bin/bash
 # lib/cluster_checks.bash — Cluster health checks (C1-C5).
 # Sourced by bin/run. Expects AT_* env vars set by the caller.
-# Uses rabbitmq-diagnostics and rabbitmqctl at their VCAP package paths.
-
-_RMQDIAG="/var/vcap/packages/rabbitmq-server/privbin/rabbitmq-diagnostics"
-_RMQCTL="/var/vcap/packages/rabbitmq-server/bin/rabbitmqctl"
+#
+# The acceptance-tests errand runs on its own instance which does NOT install
+# the rabbitmq-server package, so rabbitmq-diagnostics/rabbitmqctl are not
+# present locally. All cluster health is therefore assessed through the
+# management HTTP API of a cluster node (AT_PRIMARY_NODE), reusing the _m_*
+# helpers sourced from mgmt_checks.bash. JSON is inspected with grep to avoid
+# depending on any interpreter (python is not guaranteed on the errand VM).
 
 # ---------------------------------------------------------------------------
-# C1: All expected nodes are present and running in cluster_status.
-# Compares running node count against AT_NODE_COUNT from the BOSH link.
+# C1: All expected nodes are present and running.
+# GET /api/nodes returns one object per node with "running":true|false.
 # ---------------------------------------------------------------------------
 _at_c1_all_nodes_running() {
   local check="C1 all cluster nodes running"
-  local output exit_code=0
+  local base body running
+  base="$(_m_base_url)"
 
-  output="$("${_RMQDIAG}" -q cluster_status 2>&1)" || exit_code=$?
-  if [[ "${exit_code}" -ne 0 ]]; then
-    at_fail "${check}" "rabbitmq-diagnostics cluster_status exited ${exit_code}: ${output}"
+  body="$(_m_curl "${base}/api/nodes" 2>&1)" || {
+    at_fail "${check}" "GET /api/nodes failed: ${body}"
     return
-  fi
+  }
 
-  # Count entries under running_nodes in the cluster_status output.
-  # Output format (pre-4.1 text): running_nodes,[rabbit@host1,rabbit@host2,...]
-  # Output format (4.1+ structured): may vary; count occurrences of "rabbit@".
-  local running_count
-  running_count="$(echo "${output}" | grep -o 'rabbit@[^ ,}\]]*' | sort -u | wc -l | tr -d ' ')"
-
-  if [[ "${running_count}" -ge "${AT_NODE_COUNT}" ]]; then
-    at_pass "${check} (${running_count}/${AT_NODE_COUNT} nodes)"
+  # grep exits 1 on no match; with `set -e`/pipefail that would abort the whole
+  # errand, so tolerate it — wc still emits the (zero) count.
+  running="$(echo "${body}" | grep -o '"running":true' | wc -l | tr -d ' ' || true)"
+  if [[ "${running}" -ge "${AT_NODE_COUNT}" ]]; then
+    at_pass "${check} (${running}/${AT_NODE_COUNT} nodes)"
   else
-    at_fail "${check}" "only ${running_count} of ${AT_NODE_COUNT} nodes running; cluster_status: ${output}"
+    at_fail "${check}" "only ${running} of ${AT_NODE_COUNT} nodes running"
   fi
 }
 
 # ---------------------------------------------------------------------------
 # C2: No network partitions.
-# partitions section must be empty in cluster_status.
+# Each node object carries "partitions":[...]; empty on a healthy cluster.
 # ---------------------------------------------------------------------------
 _at_c2_no_partitions() {
   local check="C2 no network partitions"
-  local output exit_code=0
+  local base body empty_count node_count
+  base="$(_m_base_url)"
 
-  output="$("${_RMQDIAG}" -q cluster_status 2>&1)" || exit_code=$?
-  if [[ "${exit_code}" -ne 0 ]]; then
-    at_fail "${check}" "cluster_status exited ${exit_code}: ${output}"
+  body="$(_m_curl "${base}/api/nodes" 2>&1)" || {
+    at_fail "${check}" "GET /api/nodes failed: ${body}"
     return
-  fi
+  }
 
-  # The partitions key is present in both text and structured output.
-  # Empty partitions looks like: partitions,[] or {partitions,[]}
-  # Non-empty partitions would contain a node name after the bracket.
-  if echo "${output}" | grep -qE 'partitions,\[\]|\{partitions,\[\]\}'; then
+  # Number of nodes reporting an empty partitions list.
+  empty_count="$(echo "${body}" | grep -o '"partitions":\[\]' | wc -l | tr -d ' ' || true)"
+  # Number of nodes total (each object has exactly one "partitions" key).
+  node_count="$(echo "${body}" | grep -o '"partitions":' | wc -l | tr -d ' ' || true)"
+
+  if [[ "${node_count}" -gt 0 && "${empty_count}" -eq "${node_count}" ]]; then
     at_pass "${check}"
-  elif echo "${output}" | grep -q 'partitions'; then
-    # partitions key exists but content is not clearly empty — check if it has entries.
-    local part_content
-    part_content="$(echo "${output}" | grep -A1 'partitions' | tr -d '\n')"
-    if echo "${part_content}" | grep -qE '\[\]'; then
-      at_pass "${check}"
-    else
-      at_fail "${check}" "possible partitions detected: ${part_content}"
-    fi
   else
-    # 'partitions' key absent — treat as no partitions (older format may omit it).
-    at_pass "${check} (partitions key absent — no partition detected)"
+    at_fail "${check}" "$(( node_count - empty_count )) node(s) report partitions"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# C3: No disk or memory alarms on any node.
-# Uses rabbitmqctl cluster_status and checks the alarms section.
+# C3: No disk or memory alarms cluster-wide.
+# GET /api/health/checks/alarms → HTTP 200 when no alarms, 503 otherwise.
 # ---------------------------------------------------------------------------
 _at_c3_no_alarms() {
   local check="C3 no disk/memory alarms"
-  local output exit_code=0
+  local base code
+  base="$(_m_base_url)"
 
-  output="$("${_RMQCTL}" cluster_status 2>&1)" || exit_code=$?
-  if [[ "${exit_code}" -ne 0 ]]; then
-    at_fail "${check}" "rabbitmqctl cluster_status exited ${exit_code}: ${output}"
-    return
-  fi
-
-  # Look for known alarm indicators in the output.
-  if echo "${output}" | grep -qiE 'disk_alarm|memory_alarm|resource_alarm'; then
-    at_fail "${check}" "alarm detected: $(echo "${output}" | grep -iE 'alarm' | head -5)"
-  else
+  code="$(_m_http_code "${base}/api/health/checks/alarms")"
+  if [[ "${code}" == "200" ]]; then
     at_pass "${check}"
+  else
+    at_fail "${check}" "alarms health check returned HTTP ${code}"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# C4: Node is not quorum-critical (quorum queue health check).
-# Exits 0 if no quorum queues would lose quorum if this node were stopped.
+# C4: Node is not quorum-critical.
+# GET /api/health/checks/node-is-quorum-critical → 200 ok, 503 critical.
 # ---------------------------------------------------------------------------
 _at_c4_quorum_critical() {
   local check="C4 node not quorum-critical"
-  local output exit_code=0
+  local base code
+  base="$(_m_base_url)"
 
-  output="$("${_RMQDIAG}" -q check_if_node_is_quorum_critical 2>&1)" || exit_code=$?
-  if [[ "${exit_code}" -eq 0 ]]; then
+  code="$(_m_http_code "${base}/api/health/checks/node-is-quorum-critical")"
+  if [[ "${code}" == "200" ]]; then
     at_pass "${check}"
   else
-    at_fail "${check}" "node is quorum-critical (exit ${exit_code}): ${output}"
+    at_fail "${check}" "quorum-critical health check returned HTTP ${code}"
   fi
 }
 
 # ---------------------------------------------------------------------------
-# C5: No feature flags in an unexpected disabled state.
-# Lists feature flags and checks none are in a 'disabled' state that should
-# have been enabled (i.e., not a flag that is legitimately unavailable).
+# C5: No stable feature flags left in a disabled state.
+# GET /api/feature-flags returns one object per flag with "state" and
+# "stability". Experimental flags may legitimately be disabled; only a stable
+# flag that is disabled is unexpected. Split the array on '}' so each flag
+# object lands on its own line, then match state+stability together.
 # ---------------------------------------------------------------------------
 _at_c5_feature_flags() {
   local check="C5 no unexpectedly disabled feature flags"
-  local output exit_code=0
+  local base body disabled_stable
+  base="$(_m_base_url)"
 
-  output="$("${_RMQCTL}" list_feature_flags 2>&1)" || exit_code=$?
-  if [[ "${exit_code}" -ne 0 ]]; then
-    at_fail "${check}" "list_feature_flags exited ${exit_code}: ${output}"
+  body="$(_m_curl "${base}/api/feature-flags" 2>&1)" || {
+    at_fail "${check}" "GET /api/feature-flags failed: ${body}"
     return
-  fi
+  }
 
-  # Feature flags in 'disabled' state that are not 'unavailable' are unexpected.
-  # The list_feature_flags output format:
-  #   name    state    [stability    [provided_by    [desc]]]
-  # We look for lines where state column is exactly 'disabled'.
-  local disabled_flags
-  disabled_flags="$(echo "${output}" | awk 'NR>1 && $2 == "disabled" {print $1}')"
+  # grep -c prints 0 and exits 1 when nothing matches (the healthy case); the
+  # trailing `|| true` keeps `set -e`/pipefail from aborting the errand there.
+  disabled_stable="$(echo "${body}" | tr '}' '\n' \
+    | grep '"state":"disabled"' \
+    | grep -c '"stability":"stable"' || true)"
 
-  if [[ -z "${disabled_flags}" ]]; then
+  if [[ "${disabled_stable}" -eq 0 ]]; then
     at_pass "${check}"
   else
-    at_fail "${check}" "disabled feature flags found: $(echo "${disabled_flags}" | tr '\n' ' ')"
+    at_fail "${check}" "${disabled_stable} stable feature flag(s) disabled"
   fi
 }
 
