@@ -104,8 +104,13 @@ wait_for_rabbitmq_application_to_start() {
 
   write_log "Wait for RabbitMQ node startup..."
 
+  # Under bpm the pid file lives in a root-owned 0700 dir that this post-start
+  # (running as vcap, outside the bpm container) cannot read, so `rabbitmqctl
+  # wait <pidfile>` fails with {:could_not_read_pid, :eacces}. await_startup
+  # blocks until the local node has finished booting without needing the pid
+  # file, which is the correct check here.
   set +e
-  "${RMQ_CTL}" wait "${PID_FILE}"
+  "${RMQ_CTL}" await_startup
   retval="$?"
   set -e
   return $retval
