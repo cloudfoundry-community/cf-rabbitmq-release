@@ -148,11 +148,14 @@ run_mgmt_checks() {
     "${_M_BASE}/api/permissions/${ve}/${ue}")"
   _m_check "M3" "set permissions ${_M_USER}@${_M_VHOST}" "201 204" "${http_code}"
 
-  # --- M4: Set policy (quorum queue default) ---
+  # --- M4: Set policy ---
+  # x-queue-type is NOT a valid policy definition key: a queue's type is fixed
+  # at declaration and immutable, so RabbitMQ rejects such a policy with HTTP
+  # 400. Use a genuine, queue-applicable policy definition instead.
   http_code="$(_m_http_code \
     -X PUT \
     -H 'Content-Type: application/json' \
-    -d '{"pattern":".*","definition":{"x-queue-type":"quorum"},"priority":0,"apply-to":"queues"}' \
+    -d '{"pattern":".*","definition":{"max-length":1000},"priority":0,"apply-to":"queues"}' \
     "${_M_BASE}/api/policies/${ve}/${pe}")"
   _m_check "M4" "set policy ${_M_POLICY}" "201 204" "${http_code}"
 
