@@ -1,0 +1,6 @@
+builds:
+  6bbd6a7ed49c98e2fa1252bb58b64c7eebe8aa42f557eeaabad603cb4dffafa2:
+    version: 6bbd6a7ed49c98e2fa1252bb58b64c7eebe8aa42f557eeaabad603cb4dffafa2
+    blobstore_id: 00426c64-8b58-4348-584e-083d72264263
+    sha1: sha256:59afa7fd9172ce548b67364143161339bc7392bcaa66f10992f523467c16435c
+format-version: "2"
