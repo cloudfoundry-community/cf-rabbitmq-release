@@ -31,6 +31,4 @@ processes:
         writable: true
     limits:
       open_files: <%= p('rabbitmq-server.fd_limit') %>
-    hooks:
-      pre_start: /var/vcap/jobs/rabbitmq-server/bin/bpm-pre-start
     shutdown_signal: TERM
