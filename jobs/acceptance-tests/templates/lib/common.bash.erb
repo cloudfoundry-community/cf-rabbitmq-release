@@ -1,0 +1,97 @@
+#!/bin/bash
+# lib/common.bash — shared helpers for the acceptance-tests check libraries.
+# Sourced by bin/run before the other libs. Expects AT_* env vars set by the caller.
+#
+# Management TLS is verified by name, never by IP. When management TLS is
+# enabled every management request is made to https://<server name>:<tls port>
+# and curl is told, with --resolve, which address that name maps to. The
+# management certificate therefore only needs to carry AT_MGMT_TLS_SERVER_NAME
+# and never needs the node or HAProxy IPs.
+#
+# Credentials never appear on a curl command line. They are written once to a
+# mode 0600 curl config file (AT_CURL_CONFIG) that bin/run removes on exit, and
+# every request that authenticates reads it with `curl -K`.
+
+# Escape a value for use inside a double-quoted curl config parameter.
+at_curl_quote() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//$'\n'/\\n}"
+  value="${value//$'\r'/\\r}"
+  value="${value//$'\t'/\\t}"
+  printf '%s' "${value}"
+}
+
+# Write the credentials config file at the path given as $1, readable only by
+# the current user. Only shell builtins touch the password, so it is never an
+# argument to an external process.
+at_write_curl_config() {
+  local path="$1"
+  (
+    umask 077
+    printf 'user = "%s:%s"\n' \
+      "$(at_curl_quote "${AT_OPERATOR_USERNAME}")" \
+      "$(at_curl_quote "${AT_OPERATOR_PASSWORD}")" > "${path}"
+  )
+  chmod 600 "${path}"
+}
+
+# Translate a curl exit code into a short human explanation.
+at_curl_exit_hint() {
+  local rc="$1"
+  case "${rc}" in
+    6)  echo "could not resolve host" ;;
+    7)  echo "connection refused or unreachable" ;;
+    28) echo "operation timed out" ;;
+    35) echo "TLS handshake failed" ;;
+    51) echo "TLS certificate does not match the server name ${AT_MGMT_TLS_SERVER_NAME}" ;;
+    58) echo "problem with the local client certificate" ;;
+    60) echo "TLS certificate not trusted or not valid for ${AT_MGMT_TLS_SERVER_NAME}; check management_tls.cacert and management_tls.server_name" ;;
+    77) echo "problem reading the CA certificate file" ;;
+    *)  echo "see the curl exit code documentation" ;;
+  esac
+}
+
+# Format "curl exited <rc> (<hint>)" for failure messages.
+at_curl_failure() {
+  local rc="$1"
+  echo "curl exited ${rc} ($(at_curl_exit_hint "${rc}"))"
+}
+
+# Port the management API listens on for the current TLS mode.
+at_mgmt_port() {
+  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]]; then
+    echo "${AT_MGMT_TLS_PORT}"
+  else
+    echo "${AT_MGMT_PORT}"
+  fi
+}
+
+# Base management URL for the address given as $1. With management TLS on the
+# host part is the verified server name and the port is the TLS port;
+# otherwise it is the address itself on the plain management port.
+at_mgmt_base_url() {
+  local ip="$1"
+  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]]; then
+    echo "https://${AT_MGMT_TLS_SERVER_NAME}:${AT_MGMT_TLS_PORT}"
+  else
+    echo "http://${ip}:${AT_MGMT_PORT}"
+  fi
+}
+
+# Run curl against the management API at the address given as $1. The remaining
+# arguments go to curl unchanged and must include a URL built with
+# at_mgmt_base_url for the same address.
+at_mgmt_curl() {
+  local ip="$1"
+  shift
+  local args=( -K "${AT_CURL_CONFIG}" )
+  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]]; then
+    if [[ -n "${AT_MGMT_TLS_CACERT:-}" ]]; then
+      args+=( --cacert "${AT_MGMT_TLS_CACERT}" )
+    fi
+    args+=( --resolve "${AT_MGMT_TLS_SERVER_NAME}:${AT_MGMT_TLS_PORT}:${ip}" )
+  fi
+  curl "${args[@]}" "$@"
+}

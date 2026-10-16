@@ -22,10 +22,20 @@ set -euo pipefail
 
   # Collect haproxy IP from rabbitmq-haproxy link.
   haproxy_ip = link('rabbitmq-haproxy').instances.map(&:address).first
+
+  # Single-quote a value for safe use in the rendered script, so credentials
+  # containing quotes, dollar signs, or backslashes reach the checks intact.
+  sh_quote = ->(value) { "'" + value.to_s.gsub("'") { "'\\''" } + "'" }
+
+  # Name the management certificate is verified against (see lib/common.bash).
+  mgmt_server_name = p('acceptance-tests.management_tls.server_name').to_s
+  unless mgmt_server_name =~ /\A[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\z/
+    raise "acceptance-tests.management_tls.server_name must be a DNS name of letters, digits, dots, and hyphens, got #{mgmt_server_name.inspect}"
+  end
 %>
 
-export AT_OPERATOR_USERNAME="<%= op_user %>"
-export AT_OPERATOR_PASSWORD="<%= op_pass %>"
+export AT_OPERATOR_USERNAME=<%= sh_quote.call(op_user) %>
+export AT_OPERATOR_PASSWORD=<%= sh_quote.call(op_pass) %>
 export AT_PRIMARY_NODE="<%= primary_ip %>"
 export AT_NODE_IPS="<%= node_ips.join(' ') %>"
 export AT_NODE_COUNT="<%= node_ips.length %>"
@@ -34,6 +44,8 @@ export AT_MGMT_PORT="<%= p('acceptance-tests.rabbitmq_mgmt_port') %>"
 export AT_AMQP_PORT="<%= p('acceptance-tests.rabbitmq_amqp_port') %>"
 export AT_TLS_ENABLED="<%= p('acceptance-tests.tls.enabled') %>"
 export AT_MGMT_TLS_ENABLED="<%= p('acceptance-tests.management_tls.enabled') %>"
+export AT_MGMT_TLS_PORT="15671"
+export AT_MGMT_TLS_SERVER_NAME="<%= mgmt_server_name %>"
 export AT_TEST_VHOST="<%= p('acceptance-tests.test_vhost') %>"
 # Space-separated list of enabled plugins (empty string when none).
 export AT_ENABLED_PLUGINS="<%= p('acceptance-tests.enabled_plugins').join(' ') %>"
@@ -66,6 +78,8 @@ export AT_MGMT_TLS_CACERT=""
 # -----------------------------------------------------------------------
 JOB_DIR="/var/vcap/jobs/acceptance-tests"
 # shellcheck source=/dev/null
+source "${JOB_DIR}/lib/common.bash"
+# shellcheck source=/dev/null
 source "${JOB_DIR}/lib/amqp_checks.bash"
 # shellcheck source=/dev/null
 source "${JOB_DIR}/lib/mgmt_checks.bash"
@@ -75,6 +89,27 @@ source "${JOB_DIR}/lib/cluster_checks.bash"
 source "${JOB_DIR}/lib/haproxy_checks.bash"
 # shellcheck source=/dev/null
 source "${JOB_DIR}/lib/plugin_checks.bash"
+
+# -----------------------------------------------------------------------
+# Credentials for curl. Written to a mode 0600 file inside AT_TMPDIR (removed
+# by the EXIT trap above) so the password never appears on a command line.
+# -----------------------------------------------------------------------
+AT_CURL_CONFIG="${AT_TMPDIR}/curl.conf"
+export AT_CURL_CONFIG
+at_write_curl_config "${AT_CURL_CONFIG}"
+
+# -----------------------------------------------------------------------
+# Never die silently. With errexit on, an unguarded failing command would end
+# the errand with no message; the ERR trap names the command, location, and
+# exit code first. Checks handle expected curl failures themselves and report
+# them through at_fail, so this only fires for unexpected ones.
+# -----------------------------------------------------------------------
+at_unexpected_failure() {
+  local rc="$1" where="$2" cmd="$3"
+  echo "[ERROR] acceptance-tests aborted: '${cmd}' exited ${rc} at ${where}" >&2
+}
+set -E
+trap 'at_unexpected_failure "$?" "${BASH_SOURCE[0]##*/}:${LINENO}" "${BASH_COMMAND}"' ERR
 
 # -----------------------------------------------------------------------
 # Shared pass/fail accounting (libs append to these via at_pass/at_fail).

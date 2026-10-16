@@ -1,0 +1,86 @@
+#!/bin/bash
+# Test double for curl, used by the errand template specs. It records the
+# arguments of every call in $FAKE_CURL_DIR/calls.log and the permissions and
+# contents of any -K config file, as they were at the moment of the call, in
+# $FAKE_CURL_DIR/config.log. It answers like a healthy RabbitMQ management API.
+# Set FAKE_CURL_RC to make every call fail with that curl exit code instead.
+set -u
+: "${FAKE_CURL_DIR:?FAKE_CURL_DIR must be set}"
+log="${FAKE_CURL_DIR}/calls.log"
+
+method=GET fmt="" data="" url="" cfg="" outfile=""
+args=("$@")
+i=0
+while (( i < ${#args[@]} )); do
+  case "${args[i]}" in
+    -X)  method="${args[i+1]}"; i=$((i + 1)) ;;
+    -w)  fmt="${args[i+1]}"; i=$((i + 1)) ;;
+    -d)  data="${args[i+1]}"; i=$((i + 1)) ;;
+    -K)  cfg="${args[i+1]}"; i=$((i + 1)) ;;
+    -o)  outfile="${args[i+1]}"; i=$((i + 1)) ;;
+    -H|--max-time|--cacert|--resolve|-u) i=$((i + 1)) ;;
+    http://*|https://*) url="${args[i]}" ;;
+  esac
+  i=$((i + 1))
+done
+
+all_args="$*"
+echo "ARGS ${all_args//$'\n'/\\n}" >> "${log}"
+if [[ -n "${cfg}" ]]; then
+  if [[ -f "${cfg}" ]]; then
+    perm="$(stat -c %a "${cfg}" 2>/dev/null || stat -f %Lp "${cfg}")"
+    echo "CONFIG ${cfg} perm=${perm} content=$(cat "${cfg}")" >> "${FAKE_CURL_DIR}/config.log"
+  else
+    echo "CONFIG ${cfg} missing" >> "${FAKE_CURL_DIR}/config.log"
+  fi
+fi
+
+if [[ -n "${FAKE_CURL_RC:-}" && "${FAKE_CURL_RC}" != "0" ]]; then
+  echo "curl: (${FAKE_CURL_RC}) simulated failure" >&2
+  [[ "${fmt}" == *'%{http_code}'* ]] && printf '000'
+  exit "${FAKE_CURL_RC}"
+fi
+
+# Remember what a publish carried so the following get can return it.
+save_publish() {
+  printf '%s' "${data}" | sed -n 's/.*"payload": *"\([^"]*\)".*/\1/p' > "${FAKE_CURL_DIR}/payload"
+  printf '%s' "${data}" | sed -n 's/.*"payload_encoding": *"\([^"]*\)".*/\1/p' > "${FAKE_CURL_DIR}/payload_encoding"
+}
+
+if [[ "${fmt}" == *'%{http_code}'* ]]; then
+  case "${method}" in
+    PUT|POST) code=201 ;;
+    DELETE)   code=204 ;;
+    *)        code=200 ;;
+  esac
+  if [[ "${fmt}" == $'\n'* ]]; then
+    # Publish response: body, newline, status.
+    save_publish
+    printf '{"routed":true}\n200'
+  else
+    printf '%s' "${code}"
+  fi
+  exit 0
+fi
+
+[[ -n "${outfile}" ]] && exit 0
+
+case "${url}" in
+  */publish)
+    save_publish
+    printf '{"routed":true}'
+    ;;
+  */get)
+    printf '[{"payload":"%s","payload_encoding":"%s"}]' \
+      "$(cat "${FAKE_CURL_DIR}/payload" 2>/dev/null)" \
+      "$(cat "${FAKE_CURL_DIR}/payload_encoding" 2>/dev/null)"
+    ;;
+  */api/healthchecks/node|*/api/health/checks/*)
+    printf '{"status":"ok"}'
+    ;;
+  *)
+    # Collection listings echo everything requested so far, plus two healthy nodes.
+    cat "${log}"
+    printf '[{"running":true,"partitions":[],"state":"enabled","stability":"stable"},{"running":true,"partitions":[],"state":"enabled","stability":"stable"}]'
+    ;;
+esac

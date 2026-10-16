@@ -7,6 +7,7 @@ packages: []
 
 templates:
   run.bash.erb:                           bin/run
+  lib/common.bash.erb:                   lib/common.bash
   lib/amqp_checks.bash.erb:              lib/amqp_checks.bash
   lib/mgmt_checks.bash.erb:              lib/mgmt_checks.bash
   lib/cluster_checks.bash.erb:           lib/cluster_checks.bash
@@ -48,6 +49,10 @@ properties:
 
   acceptance-tests.management_tls.cacert:
     description: "PEM-encoded CA certificate for HTTPS management TLS verification (port 15671)."
+
+  acceptance-tests.management_tls.server_name:
+    description: "DNS name that the management certificate is verified against when management_tls.enabled is true. Every management request, including the ones through HAProxy, connects to the real node or HAProxy address with curl --resolve and uses this name in the URL, so the certificate needs this name and never needs a node or HAProxy IP. Must be a plain DNS name made of letters, digits, dots, and hyphens."
+    default: rabbitmq-mgmt
 
   acceptance-tests.enabled_plugins:
     description: "List of RabbitMQ plugins currently enabled. Plugin port checks (P1-P8) run only for plugins present in this list."

@@ -8,26 +8,30 @@
 _HAPROXY_SOCK="/var/vcap/sys/run/rabbitmq-haproxy/haproxy.sock"
 
 # ---------------------------------------------------------------------------
-# H1: HAProxy process reachable — curl to management port through HAProxy IP.
-# This doubles as a liveness check: if haproxy is not running or not routing,
-# the curl will fail before we reach H3.
+# Management health probe through the HAProxy address, shared by H1 and H3.
+# HAProxy forwards the management port to the nodes as plain TCP, so with
+# management TLS on the probe uses https on the TLS management port and
+# verifies the node's certificate against management_tls.server_name, mapped
+# to the HAProxy address with --resolve. With management TLS off it uses plain
+# http on the management port.
+# Usage: _at_haproxy_mgmt_probe <check name>
 # ---------------------------------------------------------------------------
-_at_h1_haproxy_reachable() {
-  local check="H1 HAProxy reachable (curl mgmt via HAProxy IP)"
+_at_haproxy_mgmt_probe() {
+  local check="$1"
 
   if [[ -z "${AT_HAPROXY_IP:-}" ]]; then
     at_fail "${check}" "AT_HAPROXY_IP is empty — rabbitmq-haproxy link produced no instances"
     return
   fi
 
-  local http_code exit_code=0
-  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
+  local http_code exit_code=0 base_url
+  base_url="$(at_mgmt_base_url "${AT_HAPROXY_IP}")"
+  http_code="$(at_mgmt_curl "${AT_HAPROXY_IP}" -s -S -o /dev/null -w '%{http_code}' \
     --max-time 15 \
-    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
-    "http://${AT_HAPROXY_IP}:${AT_MGMT_PORT}/api/healthchecks/node" 2>&1)" || exit_code=$?
+    "${base_url}/api/healthchecks/node" 2>&1)" || exit_code=$?
 
   if [[ "${exit_code}" -ne 0 ]]; then
-    at_fail "${check}" "curl exited ${exit_code}"
+    at_fail "${check}" "$(at_curl_failure "${exit_code}") for ${base_url} via ${AT_HAPROXY_IP}: ${http_code}"
     return
   fi
 
@@ -36,6 +40,15 @@ _at_h1_haproxy_reachable() {
   else
     at_fail "${check}" "expected HTTP 200, got ${http_code}"
   fi
+}
+
+# ---------------------------------------------------------------------------
+# H1: HAProxy process reachable — curl to management port through HAProxy IP.
+# This doubles as a liveness check: if haproxy is not running or not routing,
+# the curl will fail before we reach H3.
+# ---------------------------------------------------------------------------
+_at_h1_haproxy_reachable() {
+  _at_haproxy_mgmt_probe "H1 HAProxy reachable (curl mgmt via HAProxy IP)"
 }
 
 # ---------------------------------------------------------------------------
@@ -75,29 +88,7 @@ _at_h2_amqp_port_via_haproxy() {
 # H3: Management port reachable through HAProxy (curl healthcheck).
 # ---------------------------------------------------------------------------
 _at_h3_mgmt_port_via_haproxy() {
-  local check="H3 management port ${AT_MGMT_PORT} reachable via HAProxy"
-
-  if [[ -z "${AT_HAPROXY_IP:-}" ]]; then
-    at_fail "${check}" "AT_HAPROXY_IP is empty"
-    return
-  fi
-
-  local http_code exit_code=0
-  http_code="$(curl -s -o /dev/null -w '%{http_code}' \
-    --max-time 15 \
-    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" \
-    "http://${AT_HAPROXY_IP}:${AT_MGMT_PORT}/api/healthchecks/node" 2>&1)" || exit_code=$?
-
-  if [[ "${exit_code}" -ne 0 ]]; then
-    at_fail "${check}" "curl exited ${exit_code}"
-    return
-  fi
-
-  if [[ "${http_code}" == "200" ]]; then
-    at_pass "${check} (HTTP 200)"
-  else
-    at_fail "${check}" "expected HTTP 200, got ${http_code}"
-  fi
+  _at_haproxy_mgmt_probe "H3 management port $(at_mgmt_port) reachable via HAProxy"
 }
 
 # ---------------------------------------------------------------------------

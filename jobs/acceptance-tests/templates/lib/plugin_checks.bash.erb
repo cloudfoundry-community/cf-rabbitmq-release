@@ -34,7 +34,9 @@ _check_tcp_port() {
 }
 
 # Check TLS port via openssl s_client.
-# Returns 0 if the handshake completes without a verify error.
+# Returns 0 if the handshake completes without a verify error. Only the
+# certificate chain is verified; there is no hostname check (no
+# -verify_hostname), so connecting by node address is fine.
 _check_tls_port() {
   local host="$1"
   local port="$2"

@@ -1,0 +1,3 @@
+#!/bin/bash
+# Test double for nc: every port is reachable.
+exit 0

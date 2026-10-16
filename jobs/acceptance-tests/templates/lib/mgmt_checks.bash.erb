@@ -13,26 +13,21 @@ _m_url_encode() {
   printf '%s' "$1" | sed 's|/|%2F|g; s| |%20|g; s|@|%40|g'
 }
 
+# Base URL of the primary node's management API. With management TLS on this
+# is https://<management_tls.server_name>:15671 (see at_mgmt_base_url).
 _m_base_url() {
-  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]] && [[ -n "${AT_MGMT_TLS_CACERT:-}" ]]; then
-    echo "https://${AT_PRIMARY_NODE}:15671"
-  else
-    echo "http://${AT_PRIMARY_NODE}:${AT_MGMT_PORT}"
-  fi
+  at_mgmt_base_url "${AT_PRIMARY_NODE}"
 }
 
 _m_curl() {
-  # Wrapper: passes shared auth + optional cacert, then the remaining args.
-  local base_args=( -s -S --max-time 30
-                    -u "${AT_OPERATOR_USERNAME}:${AT_OPERATOR_PASSWORD}" )
-  if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]] && [[ -n "${AT_MGMT_TLS_CACERT:-}" ]]; then
-    base_args+=( --cacert "${AT_MGMT_TLS_CACERT}" )
-  fi
-  curl "${base_args[@]}" "$@"
+  # Wrapper: curl against the primary node with credentials from the curl
+  # config file, TLS trust, and the --resolve mapping, then the remaining args.
+  at_mgmt_curl "${AT_PRIMARY_NODE}" -s -S --max-time 30 "$@"
 }
 
 _m_http_code() {
-  # Return only the HTTP status code for a request.
+  # Return only the HTTP status code for a request. Propagates curl's exit
+  # status so callers can report it.
   _m_curl -o /dev/null -w '%{http_code}' "$@"
 }
 
@@ -110,6 +105,38 @@ _m_check() {
   at_fail "${id} ${desc}" "expected HTTP ${expected}, got ${actual}"
 }
 
+# Issue a request and check its status code. A curl failure is reported with
+# its exit code instead of aborting the errand.
+# Usage: _m_request <check_id> <description> <expected_codes_space_sep> <curl args...>
+_m_request() {
+  local id="$1" desc="$2" expected="$3"
+  shift 3
+  local http_code rc=0
+  http_code="$(_m_http_code "$@")" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    at_fail "${id} ${desc}" "$(at_curl_failure "${rc}")"
+    return 0
+  fi
+  _m_check "${id}" "${desc}" "${expected}" "${http_code}"
+}
+
+# GET a collection and assert a scratch resource name appears in it.
+# Usage: _m_list_check <check_id> <noun> <url> <needle>
+_m_list_check() {
+  local id="$1" noun="$2" url="$3" needle="$4"
+  local body rc=0
+  body="$(_m_curl "${url}" 2>&1)" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    at_fail "${id} list ${noun}" "$(at_curl_failure "${rc}"): ${body}"
+    return 0
+  fi
+  if echo "${body}" | grep -qF "${needle}"; then
+    at_pass "${id} list ${noun} (${needle} present)"
+  else
+    at_fail "${id} list ${noun}" "${needle} not found in response"
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
@@ -120,7 +147,7 @@ run_mgmt_checks() {
   # We push a subshell trap so we don't interfere with the caller's trap.
   trap '_m_cleanup' RETURN
 
-  local ve ue qe ee pe http_code body
+  local ve ue qe ee pe
 
   ve="$(_m_url_encode "${_M_VHOST}")"
   ue="$(_m_url_encode "${_M_USER}")"
@@ -129,91 +156,65 @@ run_mgmt_checks() {
   pe="$(_m_url_encode "${_M_POLICY}")"
 
   # --- M1: Create vhost ---
-  http_code="$(_m_http_code -X PUT "${_M_BASE}/api/vhosts/${ve}")"
-  _m_check "M1" "create vhost ${_M_VHOST}" "201 204" "${http_code}"
+  _m_request "M1" "create vhost ${_M_VHOST}" "201 204" \
+    -X PUT "${_M_BASE}/api/vhosts/${ve}"
 
   # --- M2: Create scratch user ---
-  http_code="$(_m_http_code \
+  _m_request "M2" "create user ${_M_USER}" "201 204" \
     -X PUT \
     -H 'Content-Type: application/json' \
     -d "{\"password\":\"at-mgmt-pass-$$\",\"tags\":\"management\"}" \
-    "${_M_BASE}/api/users/${ue}")"
-  _m_check "M2" "create user ${_M_USER}" "201 204" "${http_code}"
+    "${_M_BASE}/api/users/${ue}"
 
   # --- M3: Set permissions ---
-  http_code="$(_m_http_code \
+  _m_request "M3" "set permissions ${_M_USER}@${_M_VHOST}" "201 204" \
     -X PUT \
     -H 'Content-Type: application/json' \
     -d '{"configure":".*","write":".*","read":".*"}' \
-    "${_M_BASE}/api/permissions/${ve}/${ue}")"
-  _m_check "M3" "set permissions ${_M_USER}@${_M_VHOST}" "201 204" "${http_code}"
+    "${_M_BASE}/api/permissions/${ve}/${ue}"
 
   # --- M4: Set policy ---
   # x-queue-type is NOT a valid policy definition key: a queue's type is fixed
   # at declaration and immutable, so RabbitMQ rejects such a policy with HTTP
   # 400. Use a genuine, queue-applicable policy definition instead.
-  http_code="$(_m_http_code \
+  _m_request "M4" "set policy ${_M_POLICY}" "201 204" \
     -X PUT \
     -H 'Content-Type: application/json' \
     -d '{"pattern":".*","definition":{"max-length":1000},"priority":0,"apply-to":"queues"}' \
-    "${_M_BASE}/api/policies/${ve}/${pe}")"
-  _m_check "M4" "set policy ${_M_POLICY}" "201 204" "${http_code}"
+    "${_M_BASE}/api/policies/${ve}/${pe}"
 
   # --- M5: Declare exchange ---
-  http_code="$(_m_http_code \
+  _m_request "M5" "declare exchange ${_M_EXCHANGE}" "201 204" \
     -X PUT \
     -H 'Content-Type: application/json' \
     -d '{"type":"direct","durable":true}' \
-    "${_M_BASE}/api/exchanges/${ve}/${ee}")"
-  _m_check "M5" "declare exchange ${_M_EXCHANGE}" "201 204" "${http_code}"
+    "${_M_BASE}/api/exchanges/${ve}/${ee}"
 
   # --- M6: Declare quorum queue ---
-  http_code="$(_m_http_code \
+  _m_request "M6" "declare quorum queue ${_M_QUEUE}" "201 204" \
     -X PUT \
     -H 'Content-Type: application/json' \
     -d '{"durable":true,"arguments":{"x-queue-type":"quorum"}}' \
-    "${_M_BASE}/api/queues/${ve}/${qe}")"
-  _m_check "M6" "declare quorum queue ${_M_QUEUE}" "201 204" "${http_code}"
+    "${_M_BASE}/api/queues/${ve}/${qe}"
 
   # --- M7: Create binding (exchange -> queue, routing_key = queue name) ---
-  http_code="$(_m_http_code \
+  _m_request "M7" "create binding ${_M_EXCHANGE}->${_M_QUEUE}" "201 204" \
     -X POST \
     -H 'Content-Type: application/json' \
     -d "{\"routing_key\":\"${_M_QUEUE}\"}" \
-    "${_M_BASE}/api/bindings/${ve}/e/${ee}/q/${qe}")"
-  _m_check "M7" "create binding ${_M_EXCHANGE}->${_M_QUEUE}" "201 204" "${http_code}"
+    "${_M_BASE}/api/bindings/${ve}/e/${ee}/q/${qe}"
 
   # --- M8: List vhosts, assert scratch vhost present ---
-  body="$(_m_curl "${_M_BASE}/api/vhosts" 2>&1)"
-  if echo "${body}" | grep -qF "${_M_VHOST}"; then
-    at_pass "M8 list vhosts (${_M_VHOST} present)"
-  else
-    at_fail "M8 list vhosts" "${_M_VHOST} not found in response"
-  fi
+  _m_list_check "M8" "vhosts" "${_M_BASE}/api/vhosts" "${_M_VHOST}"
 
   # --- M9: List users, assert scratch user present ---
-  body="$(_m_curl "${_M_BASE}/api/users" 2>&1)"
-  if echo "${body}" | grep -qF "${_M_USER}"; then
-    at_pass "M9 list users (${_M_USER} present)"
-  else
-    at_fail "M9 list users" "${_M_USER} not found in response"
-  fi
+  _m_list_check "M9" "users" "${_M_BASE}/api/users" "${_M_USER}"
 
   # --- M10: List policies, assert policy present ---
-  body="$(_m_curl "${_M_BASE}/api/policies/${ve}" 2>&1)"
-  if echo "${body}" | grep -qF "${_M_POLICY}"; then
-    at_pass "M10 list policies (${_M_POLICY} present)"
-  else
-    at_fail "M10 list policies" "${_M_POLICY} not found in response"
-  fi
+  _m_list_check "M10" "policies" "${_M_BASE}/api/policies/${ve}" "${_M_POLICY}"
 
   # --- M11: List queues, assert queue present ---
-  body="$(_m_curl "${_M_BASE}/api/queues/${ve}" 2>&1)"
-  if echo "${body}" | grep -qF "${_M_QUEUE}"; then
-    at_pass "M11 list queues (${_M_QUEUE} present)"
-  else
-    at_fail "M11 list queues" "${_M_QUEUE} not found in response"
-  fi
+  _m_list_check "M11" "queues" "${_M_BASE}/api/queues/${ve}" "${_M_QUEUE}"
 
   # --- M12: Cleanup (executed by trap on RETURN; log the step) ---
   # Trap fires on function return; we just note the intent here.

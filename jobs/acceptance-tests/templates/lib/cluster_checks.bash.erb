@@ -19,7 +19,7 @@ _at_c1_all_nodes_running() {
   base="$(_m_base_url)"
 
   body="$(_m_curl "${base}/api/nodes" 2>&1)" || {
-    at_fail "${check}" "GET /api/nodes failed: ${body}"
+    at_fail "${check}" "GET /api/nodes failed: $(at_curl_failure "$?"): ${body}"
     return
   }
 
@@ -43,7 +43,7 @@ _at_c2_no_partitions() {
   base="$(_m_base_url)"
 
   body="$(_m_curl "${base}/api/nodes" 2>&1)" || {
-    at_fail "${check}" "GET /api/nodes failed: ${body}"
+    at_fail "${check}" "GET /api/nodes failed: $(at_curl_failure "$?"): ${body}"
     return
   }
 
@@ -65,10 +65,14 @@ _at_c2_no_partitions() {
 # ---------------------------------------------------------------------------
 _at_c3_no_alarms() {
   local check="C3 no disk/memory alarms"
-  local base code
+  local base code rc=0
   base="$(_m_base_url)"
 
-  code="$(_m_http_code "${base}/api/health/checks/alarms")"
+  code="$(_m_http_code "${base}/api/health/checks/alarms")" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    at_fail "${check}" "GET /api/health/checks/alarms failed: $(at_curl_failure "${rc}")"
+    return
+  fi
   if [[ "${code}" == "200" ]]; then
     at_pass "${check}"
   else
@@ -82,10 +86,14 @@ _at_c3_no_alarms() {
 # ---------------------------------------------------------------------------
 _at_c4_quorum_critical() {
   local check="C4 node not quorum-critical"
-  local base code
+  local base code rc=0
   base="$(_m_base_url)"
 
-  code="$(_m_http_code "${base}/api/health/checks/node-is-quorum-critical")"
+  code="$(_m_http_code "${base}/api/health/checks/node-is-quorum-critical")" || rc=$?
+  if [[ "${rc}" -ne 0 ]]; then
+    at_fail "${check}" "GET /api/health/checks/node-is-quorum-critical failed: $(at_curl_failure "${rc}")"
+    return
+  fi
   if [[ "${code}" == "200" ]]; then
     at_pass "${check}"
   else
@@ -106,7 +114,7 @@ _at_c5_feature_flags() {
   base="$(_m_base_url)"
 
   body="$(_m_curl "${base}/api/feature-flags" 2>&1)" || {
-    at_fail "${check}" "GET /api/feature-flags failed: ${body}"
+    at_fail "${check}" "GET /api/feature-flags failed: $(at_curl_failure "$?"): ${body}"
     return
   }
 
