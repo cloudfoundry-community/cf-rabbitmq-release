@@ -123,6 +123,12 @@ Coverage includes:
 The errand exits with a non-zero code equal to the number of failed checks, so CI can
 treat partial failures as failures.
 
+### Management TLS in the test jobs
+
+When management TLS is on, both test jobs verify the management certificate by name and never by IP. They connect to the real node or HAProxy address with `curl --resolve` and use a DNS name in the URL, so the certificate needs that name and does not need `127.0.0.1`, node IPs, or the HAProxy IP. The name defaults to `rabbitmq-mgmt` and is set with `smoke-tests.tls.server_name` for the smoke tests and `acceptance-tests.management_tls.server_name` for the errand. Set `smoke-tests.tls.enabled` or `acceptance-tests.management_tls.enabled` to turn verification on, and set the matching `cacert` property unless the certificate chains to a public CA.
+
+The errand sends its HAProxy checks to port 15671 whenever management TLS is enabled, so `rabbitmq-server.ports` must list 15671 for HAProxy to forward it. Both jobs hand curl the operator credentials through a temporary file with mode 0600 that is removed on exit, so the password never appears in a process listing.
+
 ### Unit Tests
 
 ```sh
