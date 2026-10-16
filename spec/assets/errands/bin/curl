@@ -4,6 +4,8 @@
 # contents of any -K config file, as they were at the moment of the call, in
 # $FAKE_CURL_DIR/config.log. It answers like a healthy RabbitMQ management API.
 # Set FAKE_CURL_RC to make every call fail with that curl exit code instead.
+# A request for a /metrics URL answers with FAKE_METRICS_LINES Prometheus HELP
+# lines (default 3) followed by the __HTTP_CODE__ trailer the errand asks for.
 set -u
 : "${FAKE_CURL_DIR:?FAKE_CURL_DIR must be set}"
 log="${FAKE_CURL_DIR}/calls.log"
@@ -39,6 +41,12 @@ if [[ -n "${FAKE_CURL_RC:-}" && "${FAKE_CURL_RC}" != "0" ]]; then
   echo "curl: (${FAKE_CURL_RC}) simulated failure" >&2
   [[ "${fmt}" == *'%{http_code}'* ]] && printf '000'
   exit "${FAKE_CURL_RC}"
+fi
+
+if [[ "${url}" == */metrics ]]; then
+  awk -v n="${FAKE_METRICS_LINES:-3}" 'BEGIN { for (i = 1; i <= n; i++) print "# HELP rabbitmq_metric_" i " help text for metric " i }'
+  printf '\n__HTTP_CODE__200'
+  exit 0
 fi
 
 # Remember what a publish carried so the following get can return it.
