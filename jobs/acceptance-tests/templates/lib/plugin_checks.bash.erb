@@ -217,7 +217,10 @@ _at_p8_prometheus_metrics() {
     return
   fi
 
-  if echo "${body}" | grep -q '# HELP'; then
+  # Read the body from a here-string, not a pipe. An early-exit reader such as
+  # grep -q at the end of a pipe makes the producer take SIGPIPE on a large body,
+  # and pipefail then turns that into exit 141.
+  if grep -q '# HELP' <<<"${body}"; then
     at_pass "${check} (HTTP 200, Prometheus text format confirmed)"
   else
     at_fail "${check}" "HTTP 200 but '# HELP' not found in /metrics response"

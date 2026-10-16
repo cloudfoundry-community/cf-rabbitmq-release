@@ -130,7 +130,7 @@ _m_list_check() {
     at_fail "${id} list ${noun}" "$(at_curl_failure "${rc}"): ${body}"
     return 0
   fi
-  if echo "${body}" | grep -qF "${needle}"; then
+  if grep -qF "${needle}" <<<"${body}"; then
     at_pass "${id} list ${noun} (${needle} present)"
   else
     at_fail "${id} list ${noun}" "${needle} not found in response"

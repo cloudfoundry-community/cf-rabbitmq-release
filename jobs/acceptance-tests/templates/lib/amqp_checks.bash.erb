@@ -87,7 +87,7 @@ _at_mgmt_roundtrip() {
     return 0
   fi
   http_code="$(printf '%s' "${pub_resp}" | tail -n1)"
-  if [[ "${http_code}" != "200" ]] || ! printf '%s' "${pub_resp}" | grep -q '"routed":true'; then
+  if [[ "${http_code}" != "200" ]] || ! grep -q '"routed":true' <<<"${pub_resp}"; then
     _at_delete_queue "${base_url}" "${vhost_enc}" "${queue_enc}"
     at_fail "${check}" "publish not routed to queue (HTTP ${http_code}); resp: ${pub_resp}"
     return 0
@@ -109,7 +109,7 @@ _at_mgmt_roundtrip() {
     return 0
   fi
 
-  if printf '%s' "${body}" | grep -qF "${payload_sent}"; then
+  if grep -qF "${payload_sent}" <<<"${body}"; then
     at_pass "${check}"
   else
     at_fail "${check}" "consumed message body did not match sent payload; got: ${body}"
@@ -150,8 +150,8 @@ _at_a2_amqps_tls_handshake() {
     -verify_return_error \
     2>&1)" || exit_code=$?
 
-  if [[ "${exit_code}" -ne 0 ]] || echo "${output}" | grep -q 'Verify return code: [^0]'; then
-    at_fail "${check}" "TLS verify failed: $(echo "${output}" | grep -E 'Verify return code|error' | head -3)"
+  if [[ "${exit_code}" -ne 0 ]] || grep -q 'Verify return code: [^0]' <<<"${output}"; then
+    at_fail "${check}" "TLS verify failed: $(grep -E 'Verify return code|error' <<<"${output}" | sed -n '1,3p')"
     return
   fi
   at_pass "${check}"
