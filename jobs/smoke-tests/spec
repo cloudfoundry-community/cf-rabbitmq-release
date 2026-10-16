@@ -35,3 +35,7 @@ properties:
 
   smoke-tests.tls.cacert:
     description: "PEM-encoded CA certificate used to verify the management HTTPS endpoint when smoke-tests.tls.enabled is true."
+
+  smoke-tests.tls.server_name:
+    description: "DNS name that the management certificate is verified against when smoke-tests.tls.enabled is true. The checks connect to the colocated node at 127.0.0.1 with curl --resolve and use this name in the URL, so the certificate needs this name and never needs 127.0.0.1. Must be a plain DNS name made of letters, digits, dots, and hyphens."
+    default: rabbitmq-mgmt

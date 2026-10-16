@@ -30,24 +30,89 @@ set -uo pipefail
     cacert_content = p('smoke-tests.tls.cacert')
   rescue
   end
+
+  # Name the management certificate is verified against when TLS is on.
+  server_name = p('smoke-tests.tls.server_name').to_s
+  unless server_name =~ /\A[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\z/
+    raise "smoke-tests.tls.server_name must be a DNS name of letters, digits, dots, and hyphens, got #{server_name.inspect}"
+  end
+
+  # Single-quote a value for safe use in the rendered script, so credentials
+  # containing quotes, dollar signs, or backslashes reach curl intact.
+  sh_quote = ->(value) { "'" + value.to_s.gsub("'") { "'\\''" } + "'" }
 %>
 
-OPERATOR_USER="<%= op_user %>"
-OPERATOR_PASS="<%= op_pass %>"
+OPERATOR_USER=<%= sh_quote.call(op_user) %>
+OPERATOR_PASS=<%= sh_quote.call(op_pass) %>
 MGMT_PORT="<%= mgmt_port %>"
 AMQP_CHECK_PORT="<%= amqp_check_port %>"
 MGMT_SCHEME="<%= mgmt_scheme %>"
 TLS_ENABLED="<%= tls %>"
+TLS_SERVER_NAME="<%= server_name %>"
 <% if tls && cacert_content != "" %>
 CACERT_FILE="/var/vcap/jobs/smoke-tests/etc/cacert.pem"
 <% else %>
 CACERT_FILE=""
 <% end %>
 
-# Always test the colocated node.
+# Always test the colocated node. RMQ_HOST is the address curl connects to.
 RMQ_HOST="127.0.0.1"
 
-BASE_URL="${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}"
+# With TLS on, the URL host is the server name the management certificate is
+# verified against and curl --resolve maps that name to RMQ_HOST, so the
+# certificate never needs to carry 127.0.0.1. Without TLS the URL uses RMQ_HOST.
+if [[ "${TLS_ENABLED}" == "true" ]]; then
+  URL_HOST="${TLS_SERVER_NAME}"
+else
+  URL_HOST="${RMQ_HOST}"
+fi
+
+BASE_URL="${MGMT_SCHEME}://${URL_HOST}:${MGMT_PORT}"
+
+# ---------------------------------------------------------------------------
+# Credentials for curl. Written to a mode 0600 file that is removed on exit so
+# the password never appears on a command line. Escapes backslash, double
+# quote, and control characters for a double-quoted curl config value.
+# ---------------------------------------------------------------------------
+curl_config_quote() {
+  local value="$1"
+  value="${value//\\/\\\\}"
+  value="${value//\"/\\\"}"
+  value="${value//$'\n'/\\n}"
+  value="${value//$'\r'/\\r}"
+  value="${value//$'\t'/\\t}"
+  printf '%s' "${value}"
+}
+
+CURL_CONFIG="$(mktemp "${TMPDIR:-/tmp}/smoke-tests-curl.XXXXXX")" || {
+  echo "[ERROR] could not create the curl credentials file" >&2
+  exit 1
+}
+trap 'rm -f "${CURL_CONFIG}"' EXIT
+chmod 600 "${CURL_CONFIG}"
+printf 'user = "%s:%s"\n' \
+  "$(curl_config_quote "${OPERATOR_USER}")" \
+  "$(curl_config_quote "${OPERATOR_PASS}")" > "${CURL_CONFIG}"
+
+# ---------------------------------------------------------------------------
+# Failure text for a curl exit code: "curl exited <rc> (<hint>)". Every check
+# that runs curl reports this on failure so a failed check is never silent.
+# ---------------------------------------------------------------------------
+curl_failure() {
+  local rc="$1" hint
+  case "${rc}" in
+    6)  hint="could not resolve host" ;;
+    7)  hint="connection refused or unreachable" ;;
+    22) hint="HTTP error status from the management API" ;;
+    28) hint="operation timed out" ;;
+    35) hint="TLS handshake failed" ;;
+    51) hint="TLS certificate does not match the server name ${TLS_SERVER_NAME}" ;;
+    60) hint="TLS certificate not trusted or not valid for ${TLS_SERVER_NAME}; check tls.cacert and tls.server_name" ;;
+    77) hint="problem reading the CA certificate file" ;;
+    *)  hint="see the curl exit code documentation" ;;
+  esac
+  echo "curl exited ${rc} (${hint})"
+}
 
 # ---------------------------------------------------------------------------
 # Check runner
@@ -73,9 +138,12 @@ run_check() {
 # Usage: mgmt_curl <extra curl args...>
 # ---------------------------------------------------------------------------
 mgmt_curl() {
-  local curl_args=(-fsS -u "${OPERATOR_USER}:${OPERATOR_PASS}")
-  if [[ "${TLS_ENABLED}" == "true" && -n "${CACERT_FILE}" ]]; then
-    curl_args+=(--cacert "${CACERT_FILE}")
+  local curl_args=(-fsS -K "${CURL_CONFIG}")
+  if [[ "${TLS_ENABLED}" == "true" ]]; then
+    if [[ -n "${CACERT_FILE}" ]]; then
+      curl_args+=(--cacert "${CACERT_FILE}")
+    fi
+    curl_args+=(--resolve "${TLS_SERVER_NAME}:${MGMT_PORT}:${RMQ_HOST}")
   fi
   curl "${curl_args[@]}" "$@"
 }
@@ -94,7 +162,7 @@ health_check() {
   body=$(mgmt_curl "${BASE_URL}${path}" 2>&1)
   rc=$?
   if [[ ${rc} -ne 0 ]]; then
-    echo "health check ${path} failed (exit ${rc}): ${body}"
+    echo "health check ${path} failed: $(curl_failure "${rc}"): ${body}"
     return 1
   fi
   return 0
@@ -125,12 +193,12 @@ s3_local_alarms() {
 # S4: Management API health endpoint
 # ---------------------------------------------------------------------------
 s4_mgmt_api() {
-  local url="${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}/api/healthchecks/node"
+  local url="${BASE_URL}/api/healthchecks/node"
   local body
   body=$(mgmt_curl "${url}" 2>&1)
   local rc=$?
   if [[ ${rc} -ne 0 ]]; then
-    echo "curl failed (exit ${rc}): ${body}"
+    echo "GET /api/healthchecks/node failed: $(curl_failure "${rc}"): ${body}"
     return 1
   fi
   # Response must be {"status":"ok"} — pipe body to python3 via stdin for safe parsing.
@@ -170,7 +238,7 @@ SMOKE_QUEUE="smoke-test-q-$$"
 SMOKE_PAYLOAD="smoke-test-payload-$$"
 
 s5_amqp_roundtrip() {
-  local base_url="${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}"
+  local base_url="${BASE_URL}"
   local vhost="%2F"
   local rc body
 
@@ -182,7 +250,7 @@ s5_amqp_roundtrip() {
     "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" 2>&1)
   rc=$?
   if [[ ${rc} -ne 0 ]]; then
-    echo "queue declare failed (exit ${rc}): ${body}"
+    echo "queue declare failed: $(curl_failure "${rc}"): ${body}"
     return 1
   fi
 
@@ -208,7 +276,7 @@ PYEOF
   rc=$?
   if [[ ${rc} -ne 0 ]]; then
     mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
-    echo "publish failed (exit ${rc}): ${body}"
+    echo "publish failed: $(curl_failure "${rc}"): ${body}"
     return 1
   fi
   # Check routed=true in response.
@@ -272,7 +340,7 @@ if got != expected:
   mgmt_curl -X DELETE "${base_url}/api/queues/${vhost}/${SMOKE_QUEUE}" >/dev/null 2>&1 || true
 
   if [[ ${got_ok} -ne 0 ]]; then
-    echo "payload assertion failed after retries; last response: ${body}"
+    echo "payload assertion failed after retries (last curl exit ${rc}); last response: ${body}"
     return 1
   fi
 
@@ -283,7 +351,7 @@ if got != expected:
 # Run all checks
 # ---------------------------------------------------------------------------
 echo "=== RabbitMQ smoke tests starting on ${RMQ_HOST} ==="
-echo "    management: ${MGMT_SCHEME}://${RMQ_HOST}:${MGMT_PORT}"
+echo "    management: ${BASE_URL} (connecting to ${RMQ_HOST})"
 echo "    AMQP listener check port: ${AMQP_CHECK_PORT}"
 echo "    operator user: ${OPERATOR_USER}"
 echo ""
