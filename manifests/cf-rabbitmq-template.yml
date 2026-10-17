@@ -23,6 +23,12 @@ releases:
   url: https://bosh.io/d/github.com/cloudfoundry/bpm-release?v=1.4.41
   sha1: 536583e174d33111eaa7bab10368eb14dfb45513
 
+# The server derives its Erlang node names from the instance IP address and
+# ships a static resolver file, so bosh-dns hostnames would break cluster
+# formation.  Keep IP address based addressing.
+features:
+  use_dns_addresses: false
+
 stemcells:
 - alias: default
   os: ((stemcell-os))
