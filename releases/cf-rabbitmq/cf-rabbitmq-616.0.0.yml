@@ -1,0 +1,92 @@
+name: cf-rabbitmq
+version: 616.0.0
+commit_hash: e5a53879
+uncommitted_changes: false
+jobs:
+- name: acceptance-tests
+  version: 919d672c3644adef4ff7e9d045e7d2e6d32fd1a3f900f6727d9aa0d01c8e6718
+  fingerprint: 919d672c3644adef4ff7e9d045e7d2e6d32fd1a3f900f6727d9aa0d01c8e6718
+  sha1: sha256:8535fd80e7b5d258c76c0be8e4735e94739e84d5aeef52f48cafd9dd24e7a65e
+  packages: []
+- name: rabbitmq-haproxy
+  version: 99978a170436bcabb3f4001b26a3f263684f3e25fb517af897b1fc858642038a
+  fingerprint: 99978a170436bcabb3f4001b26a3f263684f3e25fb517af897b1fc858642038a
+  sha1: sha256:43e5bc9e545edf897af4a3e49cfdaac0d28d0d31f51ebf98c71f9ce8205c12c5
+  packages:
+  - haproxy
+  - rabbitmq-common
+- name: rabbitmq-server
+  version: 5d08d20607bbf21a3266091d4fa8ae68f8854d223f4ff31b554a3ffb86db46c8
+  fingerprint: 5d08d20607bbf21a3266091d4fa8ae68f8854d223f4ff31b554a3ffb86db46c8
+  sha1: sha256:792843164a3bc876348ed78d83b9e10c627fa005af813c18a8a735b749e4c756
+  packages:
+  - erlang-26
+  - erlang-27
+  - rabbitmq-server-3.13
+  - rabbitmq-server-4.2
+  - rabbitmq-common
+  - rabbitmq-upgrade-preparation
+  - rabbitmq-admin
+- name: smoke-tests
+  version: 0bb6fa5e87185b04b2931da3a568bf0059275186a0b82656d68094f561ff25e3
+  fingerprint: 0bb6fa5e87185b04b2931da3a568bf0059275186a0b82656d68094f561ff25e3
+  sha1: sha256:427e64d36c4aa63c8e6e0f0de4c8c8d04085e7f0b93a44f88e5238472f699062
+  packages: []
+packages:
+- name: basht
+  version: 7079f05c64eaa4f8fb9985a514bf3290d270f921fa3b9cf6e1bf9f70a664e793
+  fingerprint: 7079f05c64eaa4f8fb9985a514bf3290d270f921fa3b9cf6e1bf9f70a664e793
+  sha1: sha256:6246d56d827aecafc9cb774ac7ab4ef0441ece4d7f504dfec4ba9b54130c3a37
+  dependencies: []
+- name: erlang-26
+  version: 88f567e591a944f31c0ffffb49d3a6c0b809cd135e660113ed1cbce90d508a4a
+  fingerprint: 88f567e591a944f31c0ffffb49d3a6c0b809cd135e660113ed1cbce90d508a4a
+  sha1: sha256:7d2b172a78ce3063f0d31ddbcf2b17beb27454d57cbb0d3991490c0539421197
+  dependencies: []
+- name: erlang-27
+  version: 91ae1675bb3f4cef4d1e6c5cfb547cdbd6627411b5608fcde09db219dfb8033d
+  fingerprint: 91ae1675bb3f4cef4d1e6c5cfb547cdbd6627411b5608fcde09db219dfb8033d
+  sha1: sha256:7c417e55d1ffde29948bcd461039955ba85bd28e10cbb4661c8c1495d980fec8
+  dependencies: []
+- name: golang
+  version: 02adbc76b55269a2c71936abdb69bec829e789cb54d19189d86dad543b205297
+  fingerprint: 02adbc76b55269a2c71936abdb69bec829e789cb54d19189d86dad543b205297
+  sha1: sha256:de8ff459f463fdef4137a88e4650ed1e34c40b058c9d026a85068ecb80f2319a
+  dependencies: []
+- name: haproxy
+  version: 6da129ce727e2923e6c32df6f10065efd875a77ccbb9a623c61c33434266d67b
+  fingerprint: 6da129ce727e2923e6c32df6f10065efd875a77ccbb9a623c61c33434266d67b
+  sha1: sha256:8796f51defe7de086d008309dd7965f31d25d006b7fc8703164c5168b1681f01
+  dependencies: []
+- name: rabbitmq-admin
+  version: c143afffad30d5394dfdeec3a622b3401dc9624a4a958bb2c770b8331f02eef0
+  fingerprint: c143afffad30d5394dfdeec3a622b3401dc9624a4a958bb2c770b8331f02eef0
+  sha1: sha256:965edd9c1ae36b41d0fe6a3efc36ecdf838b054a2e0ed92ec58d7771e9536f6c
+  dependencies:
+  - golang
+- name: rabbitmq-common
+  version: c7b701f8368c5f7d76569d43187eeed4bb32513e071a4cd3964bf62f04cc2dbb
+  fingerprint: c7b701f8368c5f7d76569d43187eeed4bb32513e071a4cd3964bf62f04cc2dbb
+  sha1: sha256:634f6d23d1a219530db2583cfc138780f8a603788e07f07c835bb4bee3c68a1f
+  dependencies: []
+- name: rabbitmq-server-3.13
+  version: 884e686ffec204ef1f368f8fc52b7c65d978f2759076395d864b583c59e8c1d6
+  fingerprint: 884e686ffec204ef1f368f8fc52b7c65d978f2759076395d864b583c59e8c1d6
+  sha1: sha256:9d03a268ba5cb235485d6ff311e6d20c75f6a8bc3ea023657119e69ce0f2ddc1
+  dependencies: []
+- name: rabbitmq-server-4.2
+  version: 6bbd6a7ed49c98e2fa1252bb58b64c7eebe8aa42f557eeaabad603cb4dffafa2
+  fingerprint: 6bbd6a7ed49c98e2fa1252bb58b64c7eebe8aa42f557eeaabad603cb4dffafa2
+  sha1: sha256:59afa7fd9172ce548b67364143161339bc7392bcaa66f10992f523467c16435c
+  dependencies: []
+- name: rabbitmq-upgrade-preparation
+  version: 22ce4a25e70acc61ab82ea41579d7aacfc1d2fed8562e1e0f90298435f762da3
+  fingerprint: 22ce4a25e70acc61ab82ea41579d7aacfc1d2fed8562e1e0f90298435f762da3
+  sha1: sha256:5a3150c5e228cb084988cbe69888c41018fdec9bcd1103702f20e8ef75abb795
+  dependencies:
+  - golang
+license:
+  version: a15ad8054f690c010fa3465e0926350d26338d6e40645b94c592d26c65afc810
+  fingerprint: a15ad8054f690c010fa3465e0926350d26338d6e40645b94c592d26c65afc810
+  sha1: sha256:4b33e0122561fce59e21c0053e50a5afedd9b6b0027a6091776d9d61af7b25ba
+no_compression: false

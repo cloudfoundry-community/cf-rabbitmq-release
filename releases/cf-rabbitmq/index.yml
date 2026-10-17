@@ -3,4 +3,6 @@ builds:
     version: 615.0.0
   ae7e631b-5254-40da-68bc-7d09466e9817:
     version: 614.0.0
-format-version: '2'
+  b3796301-3f7b-4666-64d7-3a5a48c8e511:
+    version: 616.0.0
+format-version: "2"
