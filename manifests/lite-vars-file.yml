@@ -1,30 +1,17 @@
 ---
 deployment-name: cf-rabbitmq
-
-stemcell-version: 3586.36
-
+stemcell-os: ubuntu-noble
+stemcell-version: latest
+network-name: default
+azs: [z1]
+server-vm-type: default
+haproxy-vm-type: minimal
+persistent-disk-type: 10GB
 haproxy-instances: 1
-
 rabbitmq-management-username: admin
 rabbitmq-management-password: admin
-rabbitmq-management-hostname: rabbitmq
-
 rabbitmq-broker-username: broker
 rabbitmq-broker-password: broker
-
-use-native-clustering-formation: false
-
+rabbitmq-management-hostname: rabbitmq
 cluster-partition-handling-strategy: autoheal
-
-syslog-host:
-syslog-port:
-
-cf-admin-password: admin
-cf-admin-username: admin
-
-bosh-domain: bosh-lite.com
-system-domain: sys.bosh-lite.com
-
-rabbitmq_version: "4.2"
-
 rabbitmq-cookie: "this is something secret"

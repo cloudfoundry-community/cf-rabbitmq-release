@@ -69,15 +69,31 @@ not push directly to `release`.
 With a [BOSH Lite director running locally](https://bosh.io/docs/bosh-lite), run
 `scripts/deploy-to-bosh-lite`.
 
-To generate a deployment manifest:
+The example manifest in `manifests/cf-rabbitmq-template.yml` deploys three RabbitMQ 4.2 nodes on Erlang 27 behind one HAProxy, and it needs no Cloud Foundry deployment. It turns on AMQP TLS on port 5671 and management TLS on port 15671. A `variables:` block generates the CA, both certificates, the passwords, and the Erlang cookie, so the BOSH config server supplies them. The management certificate carries the name `rabbitmq-mgmt` that the errands verify, along with the management hostname from your vars file.
+
+Copy `manifests/cf-rabbitmq-42.vars-file.example.yml`, then set the stemcell OS, network, availability zones, VM types, and persistent disk type to match your cloud config. The stemcell OS can be `ubuntu-jammy`, `ubuntu-noble`, or `ubuntu-resolute`.
+
+To check the manifest and see the generated values, interpolate it with a scratch vars store:
 
 ```sh
 bosh interpolate \
-  --vars-file=manifests/lite-vars-file.yml \
+  --var-errs \
+  --vars-store=/tmp/cf-rabbitmq-vars.yml \
+  --vars-file=manifests/cf-rabbitmq-42.vars-file.example.yml \
   manifests/cf-rabbitmq-template.yml
 ```
 
-The `scripts/generate-manifest` script also generates a vanilla manifest for BOSH Lite.
+To deploy it, run the following command. Leave out `--vars-store` when your director has a config server, because the director generates the variables itself.
+
+```sh
+bosh -d cf-rabbitmq deploy \
+  --vars-file=manifests/cf-rabbitmq-42.vars-file.example.yml \
+  manifests/cf-rabbitmq-template.yml
+```
+
+To register the management UI with a Cloud Foundry router, add `--ops-file=manifests/add-route-registrar.yml` and set `cf-deployment-name`, `system-domain`, `nats-client-cert`, and `nats-client-key`. The other ops files in `manifests/` add syslog forwarding, the loggregator agent, a vcap password, and IP addresses in place of DNS names.
+
+The `scripts/generate-manifest` script generates a manifest for BOSH Lite from `manifests/lite-vars-file.yml`.
 
 The release has been tested on manual networks (see [BOSH network
 types](https://bosh.io/docs/networks/)).

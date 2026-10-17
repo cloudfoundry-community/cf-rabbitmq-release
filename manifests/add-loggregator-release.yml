@@ -29,11 +29,5 @@
         server_name: loggregator_agent_metrics
 
 - type: replace
-  path: /instance_groups/name=rmq/jobs/-
-  value:
-    name: bpm
-    release: bpm
-
-- type: replace
   path: /instance_groups/name=haproxy/jobs/-
   value: *loggregator_agent_config

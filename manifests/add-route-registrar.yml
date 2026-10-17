@@ -1,0 +1,43 @@
+---
+# Registers the management UI with the router of a Cloud Foundry deployment.
+# The route registrar consumes the nats-tls link across deployments, so the
+# Cloud Foundry deployment named in cf-deployment-name must be deployed.
+# Set system-domain, nats-client-cert, and nats-client-key as well.
+#
+# The router connects to the TLS port 15671 and checks the name
+# ((rabbitmq-management-hostname)).((system-domain)), so this file adds that
+# name to the management certificate.  The router must also trust the
+# rabbitmq-ca certificate as a backend CA.
+- type: replace
+  path: /variables/name=rabbitmq-mgmt-tls/options/alternative_names/-
+  value: ((rabbitmq-management-hostname)).((system-domain))
+
+- type: replace
+  path: /instance_groups/name=haproxy/jobs/-
+  value:
+    name: route_registrar
+    release: routing
+    consumes:
+      nats-tls:
+        from: nats-tls
+        deployment: ((cf-deployment-name))
+    properties:
+      nats:
+        tls:
+          enabled: true
+          client_cert: ((nats-client-cert))
+          client_key: ((nats-client-key))
+      route_registrar:
+        routes:
+        - name: ((rabbitmq-management-hostname))
+          tls_port: 15671
+          server_cert_domain_san: ((rabbitmq-management-hostname)).((system-domain))
+          registration_interval: 20s
+          uris:
+          - ((rabbitmq-management-hostname)).((system-domain))
+
+- type: replace
+  path: /releases/-
+  value:
+    name: routing
+    version: latest

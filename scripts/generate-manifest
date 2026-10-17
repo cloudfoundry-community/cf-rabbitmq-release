@@ -27,6 +27,7 @@ do_interpolate() {
 
   bosh interpolate \
     --var-errs \
+    --vars-store="${VARS_STORE:-$(mktemp)}" \
     -v deployment-name="$BOSH_DEPLOYMENT" \
     --vars-file="$RELEASE_REPO/manifests/lite-vars-file.yml" \
     --ops-file="$RELEASE_REPO/manifests/change-vcap-password.yml" \

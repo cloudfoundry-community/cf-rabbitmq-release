@@ -1,19 +1,31 @@
 ---
+# A plain BOSH manifest for cf-rabbitmq-release 616.0.0 with RabbitMQ 4.2 on
+# Erlang 27.  It needs no Cloud Foundry deployment and no Genesis.  AMQP TLS
+# on 5671 and management TLS on 15671 are on, and the variables block below
+# makes the CA, the certificates, the passwords, and the Erlang cookie, so the
+# BOSH config server (CredHub) supplies them.  With no config server, pass
+# --vars-store to bosh deploy or bosh interpolate.
+#
+# Set stemcell-os to ubuntu-jammy, ubuntu-noble, or ubuntu-resolute.  Use
+# add-route-registrar.yml to register the management UI with a Cloud Foundry
+# router.
 name: ((deployment-name))
 
 releases:
 - name: cf-rabbitmq
-  version: latest
+  version: 616.0.0
+  url: https://github.com/cloudfoundry-community/cf-rabbitmq-release/releases/download/v616.0.0/cf-rabbitmq-616.0.0.tgz
+  sha1: 1175a2233576517ef1a81d724fa280b32625057f
 
-- name: routing
-  version: latest
-
+# bpm 1.4.41 is the oldest bpm that works on jammy, noble, and resolute.
 - name: bpm
-  version: latest
+  version: 1.4.41
+  url: https://bosh.io/d/github.com/cloudfoundry/bpm-release?v=1.4.41
+  sha1: 536583e174d33111eaa7bab10368eb14dfb45513
 
 stemcells:
-- alias: jammy
-  os: ubuntu-jammy
+- alias: default
+  os: ((stemcell-os))
   version: ((stemcell-version))
 
 instance_groups:
@@ -24,20 +36,15 @@ instance_groups:
     release: cf-rabbitmq
     properties:
       rabbitmq-server:
-        version: ((rabbitmq_version))
+        version: "4.2"
+        erlang_major_version: 27
         plugins:
         - rabbitmq_management
-        - rabbitmq_mqtt
-        - rabbitmq_stomp
         ports:
         - 5672
         - 5671
-        - 1883
-        - 8883
-        - 61613
-        - 61614
         - 15672
-        - 15674
+        - 15671
         administrators:
           management:
             username: ((rabbitmq-management-username))
@@ -47,54 +54,56 @@ instance_groups:
             password: ((rabbitmq-broker-password))
         cookie: ((rabbitmq-cookie))
         cluster_partition_handling: ((cluster-partition-handling-strategy))
+        ssl:
+          enabled: true
+          cacert: ((rabbitmq-ca.certificate))
+          cert: ((rabbitmq-server-tls.certificate))
+          key: ((rabbitmq-server-tls.private_key))
+          versions:
+          - tlsv1.3
+          - tlsv1.2
+          # The nodes get dynamic addresses, so the certificate cannot name
+          # them, and peers are not verified.
+          verify: false
+          fail_if_no_peer_cert: false
+        management_tls:
+          enabled: true
+          cacert: ((rabbitmq-ca.certificate))
+          cert: ((rabbitmq-mgmt-tls.certificate))
+          key: ((rabbitmq-mgmt-tls.private_key))
+  # The smoke tests run as a post-deploy hook.  They connect to the colocated
+  # node and verify the management certificate against the name rabbitmq-mgmt.
   - name: smoke-tests
     release: cf-rabbitmq
     properties:
       smoke-tests:
         operator_username: ((rabbitmq-management-username))
         operator_password: ((rabbitmq-management-password))
+        rabbitmq_mgmt_port: 15671
+        tls:
+          enabled: true
+          cacert: ((rabbitmq-ca.certificate))
   - name: bpm
     release: bpm
-  vm_type: n1-highmem-4
-  stemcell: jammy
-  persistent_disk_type: 100GB
+  vm_type: ((server-vm-type))
+  stemcell: default
+  persistent_disk_type: ((persistent-disk-type))
   networks:
-  - name: default
-  azs:
-  - z1
-  - z2
+  - name: ((network-name))
+  azs: ((azs))
 
 - name: haproxy
   instances: ((haproxy-instances))
   jobs:
   - name: rabbitmq-haproxy
     release: cf-rabbitmq
-  - name: route_registrar
-    release: routing
-    consumes:
-      nats-tls: {from: nats-tls, deployment: cf}
-    properties:
-      nats:
-        tls:
-          enabled: true
-          client_cert: ((nats-client-cert))
-          client_key: ((nats-client-key))
-      route_registrar:
-        routes:
-        - name: ((rabbitmq-management-hostname))
-          port: 15672
-          registration_interval: 20s
-          uris:
-          - ((rabbitmq-management-hostname)).((system-domain))
   - name: bpm
     release: bpm
-  vm_type: n1-standard-1
-  stemcell: jammy
+  vm_type: ((haproxy-vm-type))
+  stemcell: default
   networks:
-  - name: default
-  azs:
-  - z1
-  - z2
+  - name: ((network-name))
+  azs: ((azs))
 
 - name: acceptance-tests
   instances: 1
@@ -111,16 +120,20 @@ instance_groups:
       acceptance-tests:
         operator_username: ((rabbitmq-management-username))
         operator_password: ((rabbitmq-management-password))
+        rabbitmq_mgmt_port: 15671
         enabled_plugins:
         - rabbitmq_management
-        - rabbitmq_mqtt
-        - rabbitmq_stomp
-  vm_type: n1-standard-1
-  stemcell: jammy
+        tls:
+          enabled: true
+          cacert: ((rabbitmq-ca.certificate))
+        management_tls:
+          enabled: true
+          cacert: ((rabbitmq-ca.certificate))
+  vm_type: ((haproxy-vm-type))
+  stemcell: default
   networks:
-  - name: default
-  azs:
-  - z1
+  - name: ((network-name))
+  azs: ((azs))
 
 update:
   canaries: 1
@@ -128,3 +141,43 @@ update:
   update_watch_time: 30000-180000
   max_in_flight: 1
   serial: false
+
+variables:
+- name: rabbitmq-management-password
+  type: password
+- name: rabbitmq-broker-password
+  type: password
+- name: rabbitmq-cookie
+  type: password
+
+- name: rabbitmq-ca
+  type: certificate
+  options:
+    is_ca: true
+    common_name: rabbitmq-ca
+
+# The errands verify the management certificate against the name
+# rabbitmq-mgmt, so that name must stay in the list.  The management hostname
+# is there for browsers and other clients.
+- name: rabbitmq-mgmt-tls
+  type: certificate
+  options:
+    ca: rabbitmq-ca
+    common_name: rabbitmq-mgmt
+    alternative_names:
+    - rabbitmq-mgmt
+    - ((rabbitmq-management-hostname))
+    extended_key_usage:
+    - server_auth
+
+- name: rabbitmq-server-tls
+  type: certificate
+  options:
+    ca: rabbitmq-ca
+    common_name: rabbitmq
+    alternative_names:
+    - rabbitmq
+    - ((rabbitmq-management-hostname))
+    extended_key_usage:
+    - server_auth
+    - client_auth
