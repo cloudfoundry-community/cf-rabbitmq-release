@@ -29,6 +29,7 @@ do_interpolate() {
     --vars-store="${VARS_STORE:-$(mktemp)}" \
     -v deployment-name="$BOSH_DEPLOYMENT" \
     --vars-file="$RELEASE_REPO/manifests/lite-vars-file.yml" \
+    --ops-file="$RELEASE_REPO/manifests/local-vars-store.yml" \
     --ops-file="$RELEASE_REPO/manifests/change-vcap-password.yml" \
   "$RELEASE_REPO/manifests/cf-rabbitmq-template.yml" \
   > "$new_manifest"

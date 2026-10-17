@@ -73,17 +73,18 @@ The example manifest in `manifests/cf-rabbitmq-template.yml` deploys three Rabbi
 
 Copy `manifests/cf-rabbitmq-42.vars-file.example.yml`, then set the stemcell OS, network, availability zones, VM types, and persistent disk type to match your cloud config. The stemcell OS can be `ubuntu-jammy`, `ubuntu-noble`, or `ubuntu-resolute`.
 
-To check the manifest and see the generated values, interpolate it with a scratch vars store:
+The CA and certificates carry key usage extensions, because strict TLS clients such as Python 3.13 and later reject a CA without one. CredHub generates them, but the local `bosh` CLI cannot, since its generator accepts `extended_key_usage` and rejects `key_usage`. To check the manifest on a workstation, add `manifests/local-vars-store.yml`, which drops `key_usage` for local generation only, and never use it for a director deploy.
 
 ```sh
 bosh interpolate \
   --var-errs \
   --vars-store=/tmp/cf-rabbitmq-vars.yml \
+  --ops-file=manifests/local-vars-store.yml \
   --vars-file=manifests/cf-rabbitmq-42.vars-file.example.yml \
   manifests/cf-rabbitmq-template.yml
 ```
 
-To deploy it, run the following command. Leave out `--vars-store` when your director has a config server, because the director generates the variables itself.
+To deploy it, run the following command. The director needs a config server such as CredHub, which generates the variables itself.
 
 ```sh
 bosh -d cf-rabbitmq deploy \

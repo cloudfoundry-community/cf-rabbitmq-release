@@ -161,6 +161,11 @@ variables:
   options:
     is_ca: true
     common_name: rabbitmq-ca
+    # Strict TLS clients, such as Python 3.13 and later, reject a CA
+    # certificate that has no key usage extension.
+    key_usage:
+    - key_cert_sign
+    - crl_sign
 
 # The errands verify the management certificate against the name
 # rabbitmq-mgmt, so that name must stay in the list.  The management hostname
@@ -173,6 +178,9 @@ variables:
     alternative_names:
     - rabbitmq-mgmt
     - ((rabbitmq-management-hostname))
+    key_usage:
+    - digital_signature
+    - key_encipherment
     extended_key_usage:
     - server_auth
 
@@ -184,6 +192,9 @@ variables:
     alternative_names:
     - rabbitmq
     - ((rabbitmq-management-hostname))
+    key_usage:
+    - digital_signature
+    - key_encipherment
     extended_key_usage:
     - server_auth
     - client_auth

@@ -1,0 +1,15 @@
+---
+# Lets "bosh interpolate --vars-store" generate the certificates on a
+# workstation.  The CLI's own generator supports extended_key_usage but not
+# key_usage, which CredHub does support, so this file removes key_usage from
+# the three certificate variables.  Never use it for a director deploy, because
+# the CA would then have no key usage extension and strict TLS clients such as
+# Python 3.13 and later would reject it.
+- type: remove
+  path: /variables/name=rabbitmq-ca/options/key_usage
+
+- type: remove
+  path: /variables/name=rabbitmq-mgmt-tls/options/key_usage
+
+- type: remove
+  path: /variables/name=rabbitmq-server-tls/options/key_usage
