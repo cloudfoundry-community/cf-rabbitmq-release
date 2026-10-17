@@ -56,11 +56,27 @@ RSpec.describe 'smoke-tests management TLS server name', template: true do
       expect(render_smoke(props)).to include('TLS_SERVER_NAME="rmq.example.com"')
     end
 
-    ['', 'has space', 'bad"quote', 'a:b', '-leading', 'trailing.', '$(id)'].each do |bad|
+    ['', 'has space', 'bad"quote', 'a:b', '-leading', 'trailing-', 'trailing.', '$(id)',
+     'a..b', '.leading', 'a.-b', 'a-.b', ('a' * 64), (['a' * 63] * 4).join('.')].each do |bad|
       it "rejects the server name #{bad.inspect}" do
         props = { 'smoke-tests' => tls_properties['smoke-tests'].merge('tls' => tls_properties['smoke-tests']['tls'].merge('server_name' => bad)) }
         expect { render_smoke(props) }.to raise_error(/smoke-tests.tls.server_name must be a DNS name/)
       end
+    end
+
+    ['rabbitmq-mgmt', 'rmq.example.com', 'rmq-1.example.com', 'a', '10.0.0.9', ('a' * 63), (['a' * 63] * 3 + ['a' * 61]).join('.')].each do |good|
+      it "accepts the server name #{good.inspect}" do
+        props = { 'smoke-tests' => tls_properties['smoke-tests'].merge('tls' => tls_properties['smoke-tests']['tls'].merge('server_name' => good)) }
+        expect(render_smoke(props)).to include(%(TLS_SERVER_NAME="#{good}"))
+      end
+    end
+
+    it 'keeps the curl credentials file in the job data directory, not in /tmp' do
+      rendered = render_smoke(tls_properties)
+      expect(rendered).to include('CONFIG_DIR="/var/vcap/data/smoke-tests/tmp"')
+      expect(rendered).to include('mktemp "${CONFIG_DIR}/smoke-tests-curl.XXXXXX"')
+      expect(rendered).not_to include('/tmp/smoke-tests-curl')
+      expect(rendered).not_to include('${TMPDIR:-/tmp}')
     end
 
     it 'no longer hard-codes 127.0.0.1 into any URL' do
@@ -89,7 +105,10 @@ RSpec.describe 'smoke-tests management TLS server name', template: true do
       FileUtils.mkdir_p(fake_dir)
       script = File.join(@dir, 'smoke-tests')
       cacert = File.join(@dir, 'cacert.pem')
-      rendered = render_smoke(props).sub('/var/vcap/jobs/smoke-tests/etc/cacert.pem', cacert)
+      config_dir = File.join(@dir, 'data', 'tmp')
+      rendered = render_smoke(props)
+                 .sub('/var/vcap/jobs/smoke-tests/etc/cacert.pem', cacert)
+                 .sub('/var/vcap/data/smoke-tests/tmp', config_dir)
       File.write(script, rendered)
       File.write(cacert, "-----BEGIN CERTIFICATE-----\nZm9v\n-----END CERTIFICATE-----\n")
 
@@ -102,7 +121,7 @@ RSpec.describe 'smoke-tests management TLS server name', template: true do
       output, status = Open3.capture2e(env, 'bash', script)
       calls = File.exist?("#{fake_dir}/calls.log") ? File.readlines("#{fake_dir}/calls.log", chomp: true) : []
       configs = File.exist?("#{fake_dir}/config.log") ? File.readlines("#{fake_dir}/config.log", chomp: true) : []
-      { output: output, status: status, calls: calls, configs: configs, cacert: cacert }
+      { output: output, status: status, calls: calls, configs: configs, cacert: cacert, config_dir: config_dir }
     end
 
     context 'with TLS on and a healthy node' do
@@ -123,6 +142,17 @@ RSpec.describe 'smoke-tests management TLS server name', template: true do
         end
       end
 
+      it 'keeps every request off any proxy named in the environment' do
+        expect(result[:calls]).not_to be_empty
+        expect(result[:calls]).to all(include('--noproxy *'))
+      end
+
+      it 'writes the credentials file inside the job data directory with owner-only access' do
+        path = result[:configs].first[/^CONFIG (\S+)/, 1]
+        expect(File.dirname(path)).to eq(result[:config_dir])
+        expect(File.stat(result[:config_dir]).mode & 0o777).to eq(0o700)
+      end
+
       it 'keeps the password and -u off every command line' do
         result[:calls].each do |call|
           expect(call).not_to include(SMOKE_SPEC_PASSWORD)
@@ -140,6 +170,21 @@ RSpec.describe 'smoke-tests management TLS server name', template: true do
         end
         path = result[:configs].first[/^CONFIG (\S+)/, 1]
         expect(File.exist?(path)).to be(false)
+      end
+    end
+
+    context 'when an earlier run was killed and left its credentials file behind' do
+      it 'removes the stale file and leaves a recent one alone' do
+        FileUtils.mkdir_p(File.join(@dir, 'data', 'tmp'))
+        stale = File.join(@dir, 'data', 'tmp', 'smoke-tests-curl.STALE1')
+        recent = File.join(@dir, 'data', 'tmp', 'smoke-tests-curl.RECENT')
+        File.write(stale, 'x')
+        File.write(recent, 'x')
+        old_time = Time.now - 2 * 60 * 60
+        File.utime(old_time, old_time, stale)
+        run_smoke(tls_properties)
+        expect(File.exist?(stale)).to be(false)
+        expect(File.exist?(recent)).to be(true)
       end
     end
 

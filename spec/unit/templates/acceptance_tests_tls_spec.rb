@@ -68,10 +68,18 @@ RSpec.describe 'acceptance-tests management TLS server name', template: true do
       expect(render_run(props)).to include('export AT_MGMT_TLS_SERVER_NAME="rmq.example.com"')
     end
 
-    ['', 'has space', 'bad"quote', 'a:b', '-leading', 'trailing.', '$(id)'].each do |bad|
+    ['', 'has space', 'bad"quote', 'a:b', '-leading', 'trailing-', 'trailing.', '$(id)',
+     'a..b', '.leading', 'a.-b', 'a-.b', ('a' * 64), (['a' * 63] * 4).join('.')].each do |bad|
       it "rejects the server name #{bad.inspect}" do
         props = { 'acceptance-tests' => { 'management_tls' => { 'enabled' => true, 'server_name' => bad } } }
         expect { render_run(props) }.to raise_error(/management_tls.server_name must be a DNS name/)
+      end
+    end
+
+    ['rabbitmq-mgmt', 'rmq.example.com', 'rmq-1.example.com', 'a', '10.0.0.9', ('a' * 63), (['a' * 63] * 3 + ['a' * 61]).join('.')].each do |good|
+      it "accepts the server name #{good.inspect}" do
+        props = { 'acceptance-tests' => { 'management_tls' => { 'enabled' => true, 'server_name' => good } } }
+        expect(render_run(props)).to include(%(export AT_MGMT_TLS_SERVER_NAME="#{good}"))
       end
     end
 
@@ -150,6 +158,12 @@ RSpec.describe 'acceptance-tests management TLS server name', template: true do
           expect(call).to include('https://rabbitmq-mgmt:15671/api/healthchecks/node')
         end
         expect(result[:calls].grep(%r{http://10\.0\.0\.9})).to eq([])
+      end
+
+      it 'keeps every management request off any proxy named in the environment' do
+        mgmt_calls = result[:calls].select { |c| c.include?('-K ') }
+        expect(mgmt_calls).not_to be_empty
+        expect(mgmt_calls).to all(include("--noproxy *"))
       end
 
       it 'verifies against the configured CA file' do

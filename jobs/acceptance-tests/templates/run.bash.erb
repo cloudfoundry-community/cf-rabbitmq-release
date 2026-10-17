@@ -29,8 +29,11 @@ set -euo pipefail
 
   # Name the management certificate is verified against (see lib/common.bash).
   mgmt_server_name = p('acceptance-tests.management_tls.server_name').to_s
-  unless mgmt_server_name =~ /\A[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\z/
-    raise "acceptance-tests.management_tls.server_name must be a DNS name of letters, digits, dots, and hyphens, got #{mgmt_server_name.inspect}"
+  # Dot-separated labels of letters, digits, and hyphens, where a label
+  # neither starts nor ends with a hyphen and holds 63 characters at most.
+  label = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+  unless mgmt_server_name.length <= 253 && mgmt_server_name =~ /\A#{label}(?:\.#{label})*\z/
+    raise "acceptance-tests.management_tls.server_name must be a DNS name of dot-separated labels made of letters, digits, and hyphens, got #{mgmt_server_name.inspect}"
   end
 %>
 

@@ -20,7 +20,7 @@ while (( i < ${#args[@]} )); do
     -d)  data="${args[i+1]}"; i=$((i + 1)) ;;
     -K)  cfg="${args[i+1]}"; i=$((i + 1)) ;;
     -o)  outfile="${args[i+1]}"; i=$((i + 1)) ;;
-    -H|--max-time|--cacert|--resolve|-u) i=$((i + 1)) ;;
+    -H|--max-time|--cacert|--resolve|--noproxy|-u) i=$((i + 1)) ;;
     http://*|https://*) url="${args[i]}" ;;
   esac
   i=$((i + 1))

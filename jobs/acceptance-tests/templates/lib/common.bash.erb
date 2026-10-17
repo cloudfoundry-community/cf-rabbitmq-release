@@ -82,11 +82,13 @@ at_mgmt_base_url() {
 
 # Run curl against the management API at the address given as $1. The remaining
 # arguments go to curl unchanged and must include a URL built with
-# at_mgmt_base_url for the same address.
+# at_mgmt_base_url for the same address. The --noproxy option keeps a proxy
+# variable in the errand's environment from sending the request through a
+# proxy, where the --resolve mapping would not apply.
 at_mgmt_curl() {
   local ip="$1"
   shift
-  local args=( -K "${AT_CURL_CONFIG}" )
+  local args=( --noproxy '*' -K "${AT_CURL_CONFIG}" )
   if [[ "${AT_MGMT_TLS_ENABLED}" == "true" ]]; then
     if [[ -n "${AT_MGMT_TLS_CACERT:-}" ]]; then
       args+=( --cacert "${AT_MGMT_TLS_CACERT}" )

@@ -33,8 +33,11 @@ set -uo pipefail
 
   # Name the management certificate is verified against when TLS is on.
   server_name = p('smoke-tests.tls.server_name').to_s
-  unless server_name =~ /\A[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?\z/
-    raise "smoke-tests.tls.server_name must be a DNS name of letters, digits, dots, and hyphens, got #{server_name.inspect}"
+  # Dot-separated labels of letters, digits, and hyphens, where a label
+  # neither starts nor ends with a hyphen and holds 63 characters at most.
+  label = '[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+  unless server_name.length <= 253 && server_name =~ /\A#{label}(?:\.#{label})*\z/
+    raise "smoke-tests.tls.server_name must be a DNS name of dot-separated labels made of letters, digits, and hyphens, got #{server_name.inspect}"
   end
 
   # Single-quote a value for safe use in the rendered script, so credentials
@@ -84,7 +87,17 @@ curl_config_quote() {
   printf '%s' "${value}"
 }
 
-CURL_CONFIG="$(mktemp "${TMPDIR:-/tmp}/smoke-tests-curl.XXXXXX")" || {
+# The file lives in the job's own data directory, not in a shared temporary
+# directory. The EXIT trap removes it on a normal exit and on SIGTERM, but not
+# on SIGKILL, so each run also removes leftovers that an earlier killed run
+# left behind in that directory.
+CONFIG_DIR="/var/vcap/data/smoke-tests/tmp"
+if ! mkdir -p "${CONFIG_DIR}" || ! chmod 700 "${CONFIG_DIR}"; then
+  echo "[ERROR] could not create the curl credentials directory ${CONFIG_DIR}" >&2
+  exit 1
+fi
+find "${CONFIG_DIR}" -maxdepth 1 -type f -name 'smoke-tests-curl.*' -mmin +60 -delete 2>/dev/null || true
+CURL_CONFIG="$(mktemp "${CONFIG_DIR}/smoke-tests-curl.XXXXXX")" || {
   echo "[ERROR] could not create the curl credentials file" >&2
   exit 1
 }
@@ -138,7 +151,9 @@ run_check() {
 # Usage: mgmt_curl <extra curl args...>
 # ---------------------------------------------------------------------------
 mgmt_curl() {
-  local curl_args=(-fsS -K "${CURL_CONFIG}")
+  # --noproxy keeps a proxy variable in the environment from sending the
+  # request through a proxy, where the --resolve mapping would not apply.
+  local curl_args=(-fsS --noproxy '*' -K "${CURL_CONFIG}")
   if [[ "${TLS_ENABLED}" == "true" ]]; then
     if [[ -n "${CACERT_FILE}" ]]; then
       curl_args+=(--cacert "${CACERT_FILE}")
